@@ -11,6 +11,7 @@ const openSkyTokenUrl = "https://auth.opensky-network.org/auth/realms/opensky-ne
 const airportDataUrl = "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main";
 const cacheTtlMs = 15_000;
 const staleTtlMs = 120_000;
+let openSkyRetryAt = 0;
 const cache = new Map();
 const inFlight = new Map();
 const airportCache = new Map();
@@ -31,6 +32,13 @@ let tokenRequest;
 app.disable("x-powered-by");
 app.get("/health", (_request, response) => {
   response.status(200).type("text/plain").send("ok");
+});
+app.get("/api/config", (_request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  response.json({
+    supabaseUrl: process.env.SUPABASE_URL || "",
+    supabaseAnonKey: process.env.SUPABASE_ANON_KEY || ""
+  });
 });
 
 app.get("/api/airports", async (request, response) => {
@@ -430,7 +438,7 @@ app.get("/api/incidents", async (_request, response) => {
         title,
         link: `https://avherald.com${path}`,
         date,
-        occurrenceTime: parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate.getTime() : 0,
+        occurrenceTime: parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate.getTime() : null,
         severity,
         operator: details?.[1] || "",
         aircraftType: details?.[2] || "",
@@ -572,6 +580,13 @@ app.get("/api/aircraft", async (request, response) => {
     response.setHeader("X-AeroAM-Cache", "HIT");
     return response.json({ ...cached.data, cached: true });
   }
+  if (now < openSkyRetryAt) {
+    if (cached && now - cached.fetchedAt < staleTtlMs) {
+      response.setHeader("X-AeroAM-Cache", "STALE");
+      return response.json({ ...cached.data, cached: true, stale: true, retryAfterSeconds: Math.ceil((openSkyRetryAt - now) / 1000) });
+    }
+    return apiError(response, 429, "rate_limited", "OpenSky's API credit limit has been reached.", Math.ceil((openSkyRetryAt - now) / 1000));
+  }
   const isCoalesced = inFlight.has(cacheKey);
   let upstreamRequest = inFlight.get(cacheKey);
   if (!upstreamRequest) {
@@ -581,7 +596,10 @@ app.get("/api/aircraft", async (request, response) => {
       if (!upstream.ok) {
         const error = new Error(`OpenSky returned HTTP ${upstream.status}`);
         error.status = upstream.status;
-        if (upstream.status === 429) error.retryAfterSeconds = getRetryAfter(upstream);
+        if (upstream.status === 429) {
+          error.retryAfterSeconds = getRetryAfter(upstream);
+          openSkyRetryAt = Date.now() + error.retryAfterSeconds * 1000;
+        }
         throw error;
       }
 

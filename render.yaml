@@ -11,3 +11,7 @@ services:
         sync: false
       - key: OPENSKY_CLIENT_SECRET
         sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
