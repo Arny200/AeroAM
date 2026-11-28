@@ -665,7 +665,7 @@
       if (error.name === "AbortError") return;
       console.error("Unable to refresh aircraft from OpenSky.", error);
       if (error.code === "rate_limited") {
-        const delay = Math.max(30, Number(error.retryAfterSeconds) || 60);
+        const delay = Math.min(60, Math.max(30, Number(error.retryAfterSeconds) || 60));
         deferAircraftRefresh(delay);
         $("aircraft-count").textContent = aircraft.length
           ? `${aircraft.length.toLocaleString()} aircraft · rate limited`

@@ -16,6 +16,7 @@ let openSkyRetryAt = 0;
 let openSkyFailureDelayMs = 15_000;
 let fallbackRetryAt = 0;
 let fallbackFailureDelayMs = 30_000;
+const fallbackMaxRetryMs = 60_000;
 const cache = new Map();
 const inFlight = new Map();
 const fallbackCache = new Map();
@@ -467,6 +468,11 @@ function apiError(response, status, code, message, retryAfterSeconds) {
   response.status(status).json({ error: { code, message, retryAfterSeconds } });
 }
 
+function getFallbackRetryAfterSeconds() {
+  const remainingMs = fallbackRetryAt - Date.now();
+  return Math.max(5, Math.min(60, Math.ceil(remainingMs > 0 ? remainingMs / 1000 : 30)));
+}
+
 function getQueryBounds(query) {
   const keys = ["lamin", "lomin", "lamax", "lomax"];
   if (keys.some((key) => query[key] === undefined)) {
@@ -568,7 +574,7 @@ async function requestFallbackAircraft(bounds) {
   } catch (error) {
     if (Date.now() >= fallbackRetryAt) {
       fallbackRetryAt = Date.now() + fallbackFailureDelayMs;
-      fallbackFailureDelayMs = Math.min(fallbackFailureDelayMs * 2, 300_000);
+      fallbackFailureDelayMs = Math.min(fallbackFailureDelayMs * 2, fallbackMaxRetryMs);
     }
     throw error;
   } finally {
@@ -703,9 +709,9 @@ app.get("/api/aircraft", async (request, response) => {
     if (cached && now - cached.fetchedAt < staleTtlMs) {
       response.setHeader("X-AeroAM-Cache", "STALE");
       response.setHeader("X-AeroAM-Source", cached.data.source);
-      return response.json({ ...cached.data, cached: true, stale: true, retryAfterSeconds: Math.ceil((openSkyRetryAt - now) / 1000) });
+      return response.json({ ...cached.data, cached: true, stale: true, retryAfterSeconds: getFallbackRetryAfterSeconds() });
     }
-    return apiError(response, 429, "rate_limited", "OpenSky's API credit limit has been reached.", Math.ceil((openSkyRetryAt - now) / 1000));
+    return apiError(response, 503, "aircraft_unavailable", "Live aircraft are temporarily unavailable. Retrying shortly.", getFallbackRetryAfterSeconds());
   }
   const isCoalesced = inFlight.has(cacheKey);
   let upstreamRequest = inFlight.get(cacheKey);
@@ -761,11 +767,11 @@ app.get("/api/aircraft", async (request, response) => {
         ...latest.data,
         cached: true,
         stale: true,
-        retryAfterSeconds: error.retryAfterSeconds
+        retryAfterSeconds: error.status === 429 ? getFallbackRetryAfterSeconds() : error.retryAfterSeconds
       });
     }
     if (error.status === 429) {
-      return apiError(response, 429, "rate_limited", "OpenSky's API credit limit has been reached.", error.retryAfterSeconds);
+      return apiError(response, 503, "aircraft_unavailable", "Live aircraft are temporarily unavailable. Retrying shortly.", getFallbackRetryAfterSeconds());
     }
     if (error.status === 401 || error.status === 403 || error.message.includes("OpenSky OAuth")) {
       return apiError(response, 502, "authentication_failed", "OpenSky authentication failed. Verify OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET.");
