@@ -2,11 +2,11 @@
   const defaultLocation = { name: "Cork, Ireland", lat: 51.8985, lon: -8.4756 };
   const storageKey = "aeroam-settings-v1";
   const historyKey = "aeroam-track-history-v1";
-  const defaults = { theme: "amoled", accent: "#8da8ff", autoAccent: true, clockFormat: "24", clockStyle: "modern", weather: true, sun: true, labels: true, airports: true, radio: true, nowPlaying: true, detailed: true, standby: true, routeTrail: false, trackAircraft: false, visualizer: false, visualizerStyle: "bars", visualizerColour: "#8da8ff", focusFlight: false, focusFlightFrom: "", focusFlightTo: "", focusFlightRegion: "", quizPlayerCount: 1, quizSameQuestion: true, quizTimer: false, quizTimeLimit: 20, quizDifficulty: "medium", quizNames: [], focusWork: 25, focusBreak: 5, focusSessions: 4, focusMode: "work", focusRemaining: 1500, focusCompleted: 0, location: defaultLocation };
+  const defaults = { theme: "amoled", accent: "#8da8ff", autoAccent: true, startupPage: "standby", clockFormat: "24", clockStyle: "modern", weather: true, sun: true, labels: true, airports: true, radio: true, nowPlaying: true, detailed: true, standby: true, routeTrail: false, trackAircraft: false, focusFlight: false, focusFlightFrom: "", focusFlightTo: "", focusFlightRegion: "", quizPlayerCount: 1, quizSameQuestion: true, quizTimer: false, quizTimeLimit: 20, quizDifficulty: "medium", quizNames: [], focusWork: 25, focusBreak: 5, focusSessions: 4, focusMode: "work", focusRemaining: 1500, focusCompleted: 0, location: defaultLocation };
   const loadSettings = () => {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
-      return { ...defaults, ...saved, location: saved.location || defaultLocation };
+      return { ...defaults, ...saved, startupPage: ["standby", "map-page", "fullscreen-map", "traffic-page", "focus-page", "library-page", "log-page", "ar-page", "tools-page", "games-page", "incidents-page", "statistics-page", "about-page"].includes(saved.startupPage) ? saved.startupPage : defaults.startupPage, location: saved.location || defaultLocation };
     } catch (error) {
       console.error("Could not read AeroAM settings.", error);
       return { ...defaults };
@@ -70,6 +70,7 @@
   let arStream;
   let arHeading = 0;
   let arOrientationListening = false;
+  let locationSelectionVersion = 0;
   let replayMarker;
   let replayActiveIcao = "";
   let replayOverlayHidden = false;
@@ -82,6 +83,7 @@
   let supabaseClient;
   let accountUser = null;
   let accountHydrating = false;
+  let accountDataVersion = 0;
   let appReady = false;
   let accountSyncTimer;
   let sharedFlightHandled = false;
@@ -333,11 +335,19 @@
     accountSyncTimer = setTimeout(async () => {
       const version = ++accountDataVersion;
       const payload = accountPayload();
-      const { error } = await supabaseClient.from("aeroam_user_data").upsert({
-        user_id: accountUser.id,
-        payload,
-        updated_at: new Date().toISOString()
-      });
+      let error;
+      try {
+        ({ error } = await supabaseClient.from("aeroam_user_data").upsert({
+          user_id: accountUser.id,
+          payload,
+          updated_at: new Date().toISOString()
+        }));
+      } catch (syncError) {
+        if (version !== accountDataVersion) return;
+        console.error("Could not sync AeroAM account data.", syncError);
+        $("account-status").textContent = "Signed in, but data sync is temporarily unavailable.";
+        return;
+      }
       if (version !== accountDataVersion) return;
       if (error) {
         console.error("Could not sync AeroAM account data.", error);
@@ -358,7 +368,15 @@
   async function loadAccountData() {
     if (!accountUser || !supabaseClient) return;
     const user = accountUser;
-    const { data, error } = await supabaseClient.from("aeroam_user_data").select("payload").eq("user_id", user.id).maybeSingle();
+    let data;
+    let error;
+    try {
+      ({ data, error } = await supabaseClient.from("aeroam_user_data").select("payload").eq("user_id", user.id).maybeSingle());
+    } catch (loadError) {
+      console.error("Could not load AeroAM account data.", loadError);
+      $("account-status").textContent = "Signed in, but saved account data could not be loaded.";
+      return;
+    }
     if (error) {
       console.error("Could not load AeroAM account data.", error);
       $("account-status").textContent = "Signed in, but saved account data could not be loaded.";
@@ -402,19 +420,26 @@
     const signIn = $("account-sign-in");
     const signOut = $("account-sign-out");
     if (!supabaseClient) {
-      status.textContent = "Google sign-in is not configured for this deployment.";
+      status.textContent = "Account sync requires SUPABASE_URL and SUPABASE_ANON_KEY in this deployment.";
       signIn.classList.add("hidden");
       signOut.classList.add("hidden");
+      document.querySelector(".account-email-auth").classList.add("hidden");
+      $("account-email-sign-in").disabled = true;
+      $("account-email-sign-up").disabled = true;
       return;
     }
     if (accountUser) {
-      status.textContent = `Signed in as ${accountUser.email || accountUser.user_metadata?.full_name || "Google account"}`;
+      status.textContent = `Signed in as ${accountUser.email || accountUser.user_metadata?.full_name || "account"}`;
       signIn.classList.add("hidden");
       signOut.classList.remove("hidden");
+      document.querySelector(".account-email-auth").classList.add("hidden");
     } else {
-      status.textContent = "Sign in with Google to sync your flight log, saved locations and settings.";
+      status.textContent = "Sign in with Google or email to sync your flight log, saved locations and settings.";
       signIn.classList.remove("hidden");
       signOut.classList.add("hidden");
+      $("account-email-sign-in").disabled = false;
+      $("account-email-sign-up").disabled = false;
+      document.querySelector(".account-email-auth").classList.remove("hidden");
     }
   }
   async function initializeAccount() {
@@ -453,6 +478,28 @@
     if (error) {
       console.error("Google sign-in failed.", error);
       showMessage("Google sign-in could not start. Check the Supabase OAuth provider configuration.");
+    }
+  }
+  async function signInWithEmail(createAccount = false) {
+    if (!supabaseClient) return;
+    const email = $("account-email").value.trim();
+    const password = $("account-password").value;
+    if (!$("account-email").reportValidity() || !$("account-password").reportValidity()) return;
+    try {
+      const result = createAccount
+        ? await supabaseClient.auth.signUp({ email, password })
+        : await supabaseClient.auth.signInWithPassword({ email, password });
+      if (result.error) {
+        console.error(createAccount ? "Email account creation failed." : "Email sign-in failed.", result.error);
+        $("account-status").textContent = result.error.message;
+        return;
+      }
+      if (createAccount && !result.data.session) {
+        $("account-status").textContent = "Account created. Check your email to confirm the address, then sign in.";
+      }
+    } catch (error) {
+      console.error(createAccount ? "Email account creation failed." : "Email sign-in failed.", error);
+      $("account-status").textContent = "Email authentication is temporarily unavailable. Please try again.";
     }
   }
   async function signOutAccount() {
@@ -553,8 +600,8 @@
     if (requestController) requestController.abort();
     requestController = new AbortController();
     const bounds = map.getBounds();
-    const south = Math.max(-85, bounds.getSouth());
-    const north = Math.min(85, bounds.getNorth());
+    const south = Math.max(-90, bounds.getSouth());
+    const north = Math.min(90, bounds.getNorth());
     const west = bounds.getWest();
     const east = bounds.getEast();
     const longitudeSpan = east - west;
@@ -598,7 +645,8 @@
       renderAircraft();
       if ($("traffic-page").classList.contains("active")) enrichTrafficAircraft();
       const showingCached = responses.some((data) => data.stale);
-      $("aircraft-count").textContent = `${aircraft.length.toLocaleString()} aircraft in view${showingCached ? " · cached" : ""}`;
+      const sourceLabel = responses.some((data) => data.source === "adsb.lol") ? " · ADS-B.lol backup" : "";
+      $("aircraft-count").textContent = `${aircraft.length.toLocaleString()} aircraft in view${sourceLabel}${showingCached ? " · cached" : ""}`;
       $("board-count").textContent = aircraft.length.toLocaleString();
       renderStatistics();
       if (showingCached) {
@@ -1595,9 +1643,6 @@
     list.replaceChildren(...reports.map((incident) => {
         const card = el("article", "incident-card info-card");
         const headline = el("div", "incident-headline");
-        if (Number.isFinite(incident.occurrenceTime) && incident.occurrenceTime > 0) {
-          headline.append(el("span", "eyebrow", new Date(incident.occurrenceTime).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })));
-        }
         if (incident.severity) headline.append(el("span", `incident-severity severity-${String(incident.severity).toLowerCase()}`, incident.severity));
         card.append(headline, el("h3", "", incident.title));
         if (incident.aircraftType || incident.location) {
@@ -1773,6 +1818,7 @@
     return (mode === "work" ? Number(settings.focusWork) : Number(settings.focusBreak)) * 60;
   }
   function renderFocus() {
+    $("focus-page").dataset.focusMode = focusMode;
     const seconds = Math.max(0, Math.ceil(focusRemaining));
     $("focus-clock").textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
     $("focus-session").textContent = `Session ${Math.min(settings.focusCompleted + 1, settings.focusSessions)} of ${settings.focusSessions} · ${focusMode === "work" ? "Focus" : "Break"}`;
@@ -1818,7 +1864,8 @@
       } catch (error) {
         console.error("Could not prepare a focus flight.", error);
         showMessage(error.message || "A route could not be prepared for this focus session.");
-        return;
+        focusFlightRoute = null;
+        focusFlightStartedAt = 0;
       } finally {
         focusPreparing = false;
         $("focus-start").disabled = false;
@@ -1892,18 +1939,28 @@
     const region = settings.focusFlightRegion.trim().toLowerCase();
     let candidates = airportQuestionPool.filter((airport) => airport.icao && Number.isFinite(airport.lat) &&
       Number.isFinite(airport.lon) && (!region || String(airport.country || "").toLowerCase().includes(region)));
-    if (!candidates.length) throw new Error("No airports match that country or region in the airport directory.");
+    if (!candidates.length && !(requestedFrom && requestedTo)) {
+      throw new Error("No airports match that country or region in the airport directory.");
+    }
+    if (settings.focusFlightFrom && !requestedFrom) throw new Error(`No departure airport matched “${settings.focusFlightFrom}”.`);
+    if (settings.focusFlightTo && !requestedTo) throw new Error(`No destination airport matched “${settings.focusFlightTo}”.`);
+    if (requestedFrom && region && !String(requestedFrom.country || "").toLowerCase().includes(region)) {
+      throw new Error("The departure airport is outside the selected region.");
+    }
+    if (requestedTo && region && !String(requestedTo.country || "").toLowerCase().includes(region)) {
+      throw new Error("The destination airport is outside the selected region.");
+    }
     const origin = requestedFrom || [...candidates].sort((a, b) =>
       distanceBetween(settings.location, a) - distanceBetween(settings.location, b))[0];
     if (!origin) throw new Error("Choose a valid departure airport or location.");
+    if (requestedTo && requestedTo.icao === origin.icao) throw new Error("Choose a destination different from the departure airport.");
     const expectedKm = Math.max(80, (Number(settings.focusWork) / 60) * 700);
     const possibleDestinations = candidates.filter((airport) => airport.icao !== origin.icao &&
-      (!requestedTo || airport.icao === requestedTo.icao) &&
       distanceBetween(origin, airport) >= expectedKm * 0.45 &&
       distanceBetween(origin, airport) <= expectedKm * 1.65);
-    const destination = possibleDestinations.length
+    const destination = requestedTo || (possibleDestinations.length
       ? possibleDestinations[Math.floor(Math.random() * possibleDestinations.length)]
-      : requestedTo || candidates.find((airport) => airport.icao !== origin.icao);
+      : candidates.find((airport) => airport.icao !== origin.icao));
     if (!destination) throw new Error("A second airport is needed to create a route.");
     const model = aircraftLibrary[Math.floor(Math.random() * aircraftLibrary.length)];
     return { origin, destination, model, routeKm: distanceBetween(origin, destination), callSign: `AAM${Math.floor(100 + Math.random() * 900)}` };
@@ -2168,24 +2225,6 @@
     $("ar-status").classList.remove("hidden");
     $("ar-aircraft").replaceChildren();
   }
-  function renderVisualizer() {
-    const style = settings.visualizerStyle || "bars";
-    const colour = settings.visualizerColour || settings.accent;
-    const active = playingMedia.size > 0;
-    for (const id of ["media-visualizer", "standby-visualizer"]) {
-      const target = $(id);
-      if (!target) continue;
-      target.className = `${id === "media-visualizer" ? "shared-visualizer" : "standby-visualizer mini-visualizer"} visualizer-${style}`;
-      target.style.setProperty("--visualizer-colour", colour);
-      target.replaceChildren(...Array.from({ length: 32 }, (_value, index) => {
-        const bar = el("i", "visualizer-bar");
-        bar.style.setProperty("--bar-index", String(index));
-        return bar;
-      }));
-      target.classList.toggle("is-playing", active);
-      target.classList.toggle("hidden", id === "standby-visualizer" ? !settings.visualizer || !active : false);
-    }
-  }
   function formatMediaTime(seconds) {
     if (!Number.isFinite(seconds)) return "LIVE";
     return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
@@ -2377,7 +2416,7 @@
     const distanceMeters = points.slice(1).reduce((total, point, index) => total + distanceBetween(points[index], point) * 1000, 0);
     return [{ name: "GPS activity", date: "", distanceMeters, points }];
   }
-  function matchStravaRoute(distanceMeters, points) {
+  function matchStravaRoute(distanceMeters, points, activityLabel = "activity") {
     const results = $("strava-results");
     if (!Number.isFinite(distanceMeters) || distanceMeters < 500) {
       results.replaceChildren(el("div", "empty-row", "This activity does not include a usable GPS route or distance."));
@@ -2403,7 +2442,7 @@
       }
     }
     matches.sort((a, b) => a.errorPercent - b.errorPercent);
-    results.replaceChildren(el("strong", "", `${activityKm.toFixed(1)} km activity`));
+    results.replaceChildren(el("strong", "", `${activityKm.toFixed(1)} km ${activityLabel}`));
     if (!matches.length) {
       results.append(el("span", "", "No close airport-pair distance found in the route sample. This is a distance comparison, not a flight booking or a claim that the activity followed this route."));
       return;
@@ -2418,8 +2457,13 @@
   function showStravaActivity(index) {
     const activity = stravaActivities[index];
     if (!activity) return;
-    matchStravaRoute(activity.distanceMeters, activity.points || []);
-    const heading = el("strong", "", `${activity.name}${activity.date ? ` · ${activity.date}` : ""}`);
+    const combined = $("strava-total-distance").checked;
+    const distanceMeters = combined
+      ? stravaActivities.reduce((total, entry) => total + entry.distanceMeters, 0)
+      : activity.distanceMeters;
+    const points = combined ? stravaActivities.flatMap((entry) => entry.points || []) : activity.points || [];
+    matchStravaRoute(distanceMeters, points, combined ? "combined distance" : "activity");
+    const heading = el("strong", "", combined ? `${stravaActivities.length} activities combined` : `${activity.name}${activity.date ? ` · ${activity.date}` : ""}`);
     $("strava-results").prepend(heading);
   }
   async function importStravaActivity(file) {
@@ -2461,6 +2505,8 @@
       )));
       const label = $("strava-activity-label");
       label.classList.toggle("hidden", stravaActivities.length < 2);
+      $("strava-total-label").classList.toggle("hidden", stravaActivities.length < 2);
+      $("strava-total-distance").checked = false;
       selector.value = String(stravaActivities.reduce((best, activity, index) =>
         activity.distanceMeters > stravaActivities[best].distanceMeters ? index : best, 0));
       showStravaActivity(Number(selector.value));
@@ -2565,6 +2611,7 @@
     }
   }
   async function selectLocation(location) {
+    locationSelectionVersion += 1;
     settings.location = { ...location, updatedAt: Number(location.updatedAt) || Date.now() };
     saveSettings();
     setLocationLabel();
@@ -2577,8 +2624,9 @@
       return;
     }
     $("locate-button").classList.add("active");
+    const selectionVersion = locationSelectionVersion;
     navigator.geolocation.getCurrentPosition(async (position) => {
-      if (Number.isFinite(settings.location.updatedAt) && position.timestamp < settings.location.updatedAt) {
+      if (selectionVersion !== locationSelectionVersion) {
         $("locate-button").classList.remove("active");
         return;
       }
@@ -2688,10 +2736,9 @@
     const current = [...playingMedia.entries()].at(-1) || ["", ""];
     [nowPlayingKind, nowPlayingTitle] = current;
     syncNowPlaying();
-    renderVisualizer();
   }
   function applyTheme() {
-    const themes = ["dark", "light", "amoled", "liquid", "christmas", "retro"];
+    const themes = ["dark", "light", "amoled", "liquid"];
     if (!themes.includes(settings.theme)) settings.theme = "amoled";
     document.body.classList.toggle("light-theme", settings.theme === "light");
     document.body.classList.remove(...themes.map((theme) => `theme-${theme}`));
@@ -2699,7 +2746,8 @@
     $("setting-theme").value = settings.theme;
     const resolvedAccent = settings.autoAccent ? (settings.theme === "light" ? "#14181d" : "#ffffff") : settings.accent;
     document.documentElement.style.setProperty("--accent", resolvedAccent);
-    document.querySelectorAll("[data-accent]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.accent === settings.accent)));
+    $("setting-accent").value = resolvedAccent;
+    document.querySelectorAll("[data-accent]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.accent === resolvedAccent)));
     $("setting-auto-accent").checked = settings.autoAccent;
     $("setting-accent").disabled = settings.autoAccent;
     document.querySelectorAll("[data-accent]").forEach((button) => { button.disabled = settings.autoAccent; });
@@ -2744,7 +2792,7 @@
     tableWrap.before(tools);
   }
   function syncSettingsControls() {
-    for (const key of ["weather", "labels", "airports", "radio", "nowPlaying", "detailed", "standby", "routeTrail", "trackAircraft", "visualizer", "focusFlight"]) {
+    for (const key of ["weather", "labels", "airports", "radio", "nowPlaying", "detailed", "standby", "routeTrail", "trackAircraft", "focusFlight"]) {
       const controlKey = ({ nowPlaying: "now-playing", routeTrail: "route-trail", trackAircraft: "track-aircraft", focusFlight: "focus-flight" })[key] || key;
       $(`setting-${controlKey}`).checked = settings[key];
     }
@@ -2763,8 +2811,7 @@
     $("quiz-timer-enabled").checked = settings.quizTimer;
     $("quiz-time-limit").value = String(settings.quizTimeLimit);
     $("quiz-difficulty").value = settings.quizDifficulty;
-    $("setting-visualizer-style").value = settings.visualizerStyle;
-    $("setting-visualizer-colour").value = settings.visualizerColour;
+    $("setting-startup-page").value = settings.startupPage;
     $("focus-work-duration").value = settings.focusWork;
     $("focus-break-duration").value = settings.focusBreak;
     $("focus-session-count").value = settings.focusSessions;
@@ -2772,7 +2819,6 @@
     setLocationLabel();
     setStandby(settings.standby);
     updateClock();
-    renderVisualizer();
   }
 
   function openSettings() {
@@ -2857,6 +2903,7 @@
   }
   function setPage(pageId) {
     closeAccount();
+    document.body.classList.remove("fullscreen-map-mode");
     document.querySelectorAll(".page-view").forEach((page) => page.classList.toggle("active", page.id === pageId));
     document.querySelectorAll(".workspace-menu [data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === pageId));
     const labels = {
@@ -2884,6 +2931,14 @@
     if (pageId === "library-page") renderAircraftLibrary();
     if (pageId === "log-page") { renderFlightLog(); renderRecentlyTracked(); }
     if (pageId === "tools-page") updateReplayChoices();
+  }
+  function applyStartupPage() {
+    const startupPage = settings.startupPage;
+    const pageId = startupPage === "standby" || startupPage === "fullscreen-map" ? "map-page" : startupPage;
+    setPage(pageId);
+    if (startupPage === "fullscreen-map") document.body.classList.add("fullscreen-map-mode");
+    setStandby(startupPage === "standby");
+    requestAnimationFrame(() => map?.resize());
   }
 
   $("search-submit").addEventListener("click", () => { clearTimeout(searchTimer); searchLocation($("location-search").value); });
@@ -3019,11 +3074,10 @@
   $("radio-player").addEventListener("play", () => {
     const station = radioStations[Number($("radio-station").value)];
     if (station) setNowPlaying("Radio", station.name);
-    renderVisualizer();
     updateRadioControls();
   });
-  $("radio-player").addEventListener("pause", () => { setNowPlaying("Radio", "", false); renderVisualizer(); updateRadioControls(); });
-  $("radio-player").addEventListener("ended", () => { setNowPlaying("Radio", "", false); renderVisualizer(); updateRadioControls(); });
+  $("radio-player").addEventListener("pause", () => { setNowPlaying("Radio", "", false); updateRadioControls(); });
+  $("radio-player").addEventListener("ended", () => { setNowPlaying("Radio", "", false); updateRadioControls(); });
   $("radio-player").addEventListener("timeupdate", updateRadioControls);
   $("radio-player").addEventListener("durationchange", updateRadioControls);
   $("quiz-mode").addEventListener("change", startAirportQuiz);
@@ -3111,9 +3165,11 @@
   $("account-close").addEventListener("click", closeAccount);
   $("account-scrim").addEventListener("click", closeAccount);
   $("account-sign-in").addEventListener("click", signInWithGoogle);
+  $("account-email-sign-in").addEventListener("click", () => signInWithEmail(false));
+  $("account-email-sign-up").addEventListener("click", () => signInWithEmail(true));
   $("account-sign-out").addEventListener("click", signOutAccount);
   $("account-save-location").addEventListener("click", saveCurrentLocationToAccount);
-  const settingsMap = { "setting-weather": "weather", "setting-labels": "labels", "setting-airports": "airports", "setting-detailed": "detailed", "setting-route-trail": "routeTrail", "setting-track-aircraft": "trackAircraft", "setting-visualizer": "visualizer", "setting-focus-flight": "focusFlight" };
+  const settingsMap = { "setting-weather": "weather", "setting-labels": "labels", "setting-airports": "airports", "setting-detailed": "detailed", "setting-route-trail": "routeTrail", "setting-track-aircraft": "trackAircraft", "setting-focus-flight": "focusFlight" };
   for (const [id, key] of Object.entries(settingsMap)) {
     $(id).addEventListener("change", (event) => {
       settings[key] = event.target.checked;
@@ -3121,7 +3177,6 @@
       if (key === "labels") renderAircraft();
       if (key === "airports") updateAirports();
       if (key === "routeTrail") updateAircraftTrail();
-      if (key === "visualizer") renderVisualizer();
       if (key === "focusFlight") renderFocus();
       if (key === "trackAircraft" && event.target.checked && settings.standby && selectedIcao) {
         const tracked = aircraft.find((flight) => flight.icao === selectedIcao);
@@ -3143,6 +3198,10 @@
   });
   $("setting-standby").addEventListener("change", (event) => setStandby(event.target.checked));
   $("setting-theme").addEventListener("change", (event) => { settings.theme = event.target.value; applyTheme(); saveSettings(); });
+  $("setting-startup-page").addEventListener("change", (event) => {
+    settings.startupPage = event.target.value;
+    saveSettings();
+  });
   $("setting-auto-accent").addEventListener("change", (event) => {
     settings.autoAccent = event.target.checked;
     applyTheme();
@@ -3166,16 +3225,6 @@
   });
   $("setting-clock-format").addEventListener("change", (event) => { settings.clockFormat = event.target.value; saveSettings(); updateClock(); });
   $("setting-clock-style").addEventListener("change", (event) => { settings.clockStyle = event.target.value; saveSettings(); updateClock(); });
-  $("setting-visualizer-style").addEventListener("change", (event) => {
-    settings.visualizerStyle = event.target.value;
-    saveSettings();
-    renderVisualizer();
-  });
-  $("setting-visualizer-colour").addEventListener("input", (event) => {
-    settings.visualizerColour = event.target.value;
-    saveSettings();
-    renderVisualizer();
-  });
   $("focus-flight-enabled").addEventListener("change", (event) => {
     settings.focusFlight = event.target.checked;
     saveSettings();
@@ -3233,6 +3282,7 @@
     if (file) importStravaActivity(file);
   });
   $("strava-activity").addEventListener("change", (event) => showStravaActivity(Number(event.target.value)));
+  $("strava-total-distance").addEventListener("change", () => showStravaActivity(Number($("strava-activity").value)));
   $("quiz-difficulty").addEventListener("change", (event) => {
     settings.quizDifficulty = event.target.value;
     saveSettings();
@@ -3257,6 +3307,11 @@
   const arSupported = window.matchMedia("(max-width: 760px), (pointer: coarse)").matches && Boolean(navigator.mediaDevices?.getUserMedia);
   document.querySelector(".ar-menu-item").classList.toggle("hidden", !arSupported);
   window.addEventListener("pagehide", stopAR);
+  window.addEventListener("orientationchange", () => setTimeout(() => {
+    map?.resize();
+    refreshAircraft();
+  }, 180));
+  window.addEventListener("resize", () => map?.resize());
   syncSettingsControls();
   renderColumnMenu();
   renderStatistics();
@@ -3270,6 +3325,7 @@
   compareCarbon();
   configureQuizPlayers();
   initializeMap();
+  applyStartupPage();
   loadAirportQuizPool();
   loadRadioStations();
   updateWeather();

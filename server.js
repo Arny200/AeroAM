@@ -9,11 +9,17 @@ const publicDirectory = __dirname;
 const openSkyApi = "https://opensky-network.org/api";
 const openSkyTokenUrl = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token";
 const airportDataUrl = "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main";
-const cacheTtlMs = 15_000;
+const cacheTtlMs = 25_000;
 const staleTtlMs = 120_000;
+const fallbackCacheTtlMs = 30_000;
 let openSkyRetryAt = 0;
+let openSkyFailureDelayMs = 15_000;
+let fallbackRetryAt = 0;
+let fallbackFailureDelayMs = 30_000;
 const cache = new Map();
 const inFlight = new Map();
+const fallbackCache = new Map();
+const fallbackInFlight = new Map();
 const airportCache = new Map();
 const metarCache = new Map();
 const geocodeCache = new Map();
@@ -470,8 +476,8 @@ function getQueryBounds(query) {
   if (Object.values(bounds).some((value) => !Number.isFinite(value))) {
     return { error: "Bounds must be finite decimal numbers." };
   }
-  if (bounds.lamin < -85 || bounds.lamax > 85 || bounds.lamin >= bounds.lamax) {
-    return { error: "Latitude bounds must be ordered within −85° and 85°." };
+  if (bounds.lamin < -90 || bounds.lamax > 90 || bounds.lamin >= bounds.lamax) {
+    return { error: "Latitude bounds must be ordered within −90° and 90°." };
   }
   if (bounds.lomin < -180 || bounds.lomax > 180 || bounds.lomin >= bounds.lomax) {
     return { error: "Longitude bounds must be ordered within −180° and 180°." };
@@ -480,12 +486,122 @@ function getQueryBounds(query) {
   const grid = 0.25;
   return {
     bounds: {
-      lamin: Math.max(-85, Math.floor(bounds.lamin / grid) * grid),
+      lamin: Math.max(-90, Math.floor(bounds.lamin / grid) * grid),
       lomin: Math.max(-180, Math.floor(bounds.lomin / grid) * grid),
-      lamax: Math.min(85, Math.ceil(bounds.lamax / grid) * grid),
+      lamax: Math.min(90, Math.ceil(bounds.lamax / grid) * grid),
       lomax: Math.min(180, Math.ceil(bounds.lomax / grid) * grid)
     }
   };
+}
+
+function distanceKmBetween(lat1, lon1, lat2, lon2) {
+  const radians = (value) => value * Math.PI / 180;
+  const dLat = radians(lat2 - lat1);
+  const dLon = radians(lon2 - lon1);
+  const arc = Math.sin(dLat / 2) ** 2 + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(arc), Math.sqrt(1 - arc));
+}
+
+function isWithinBounds(lat, lon, bounds) {
+  const inLongitudeRange = bounds.lomin <= bounds.lomax
+    ? lon >= bounds.lomin && lon <= bounds.lomax
+    : lon >= bounds.lomin || lon <= bounds.lomax;
+  return lat >= bounds.lamin && lat <= bounds.lamax && inLongitudeRange;
+}
+
+async function requestFallbackAircraft(bounds) {
+  const centerLat = (bounds.lamin + bounds.lamax) / 2;
+  const centerLon = (bounds.lomin + bounds.lomax) / 2;
+  const corners = [
+    [bounds.lamin, bounds.lomin], [bounds.lamin, bounds.lomax],
+    [bounds.lamax, bounds.lomin], [bounds.lamax, bounds.lomax]
+  ];
+  const radiusNm = Math.max(1, Math.min(250, Math.ceil(Math.max(...corners.map(([lat, lon]) =>
+    distanceKmBetween(centerLat, centerLon, lat, lon))) / 1.852)));
+  const params = [centerLat.toFixed(3), centerLon.toFixed(3), radiusNm,
+    bounds.lamin.toFixed(3), bounds.lomin.toFixed(3), bounds.lamax.toFixed(3), bounds.lomax.toFixed(3)].join(",");
+  const cached = fallbackCache.get(params);
+  if (cached && Date.now() - cached.fetchedAt < fallbackCacheTtlMs) {
+    return { ...cached.data, cached: true };
+  }
+  if (Date.now() < fallbackRetryAt) {
+    const error = new Error("ADS-B.lol retry backoff is active");
+    error.code = "provider_backoff";
+    throw error;
+  }
+  const coalesced = fallbackInFlight.has(params);
+  if (!coalesced) {
+    const url = `https://api.adsb.lol/v2/lat/${centerLat.toFixed(3)}/lon/${centerLon.toFixed(3)}/dist/${radiusNm}`;
+    fallbackInFlight.set(params, (async () => {
+      const upstream = await fetch(url, {
+        headers: { Accept: "application/json", "User-Agent": "AeroAM/1.0" },
+        signal: AbortSignal.timeout(15_000)
+      });
+      if (!upstream.ok) throw new Error(`ADS-B.lol returned HTTP ${upstream.status}`);
+      const payload = await upstream.json();
+      if (!Array.isArray(payload.ac)) throw new Error("ADS-B.lol returned an invalid aircraft payload");
+      const now = Math.floor(Date.now() / 1000);
+      const states = payload.ac.filter((aircraft) =>
+        aircraft.hex && Number.isFinite(aircraft.lat) && Number.isFinite(aircraft.lon) &&
+        isWithinBounds(aircraft.lat, aircraft.lon, bounds)
+      ).map((aircraft) => [
+        aircraft.hex, aircraft.flight || "", aircraft.cou || "", now,
+        now - Math.max(0, Number(aircraft.seen_pos) || 0), aircraft.lon, aircraft.lat,
+        Number.isFinite(aircraft.alt_baro) ? aircraft.alt_baro * 0.3048 : null,
+        aircraft.alt_baro === "ground", Number.isFinite(aircraft.gs) ? aircraft.gs * 0.514444 : null,
+        Number.isFinite(aircraft.track) ? aircraft.track : null,
+        Number.isFinite(aircraft.baro_rate) ? aircraft.baro_rate * 0.00508 : null,
+        null, Number.isFinite(aircraft.alt_geom) ? aircraft.alt_geom * 0.3048 : null,
+        aircraft.squawk || null, false, 0, null
+      ]);
+      const data = { time: Number.isFinite(payload.now) ? Math.floor(payload.now) : now, states, source: "adsb.lol", stale: false };
+      fallbackCache.set(params, { data, fetchedAt: Date.now() });
+      while (fallbackCache.size > 200) fallbackCache.delete(fallbackCache.keys().next().value);
+      return data;
+    })());
+  }
+  try {
+    const data = await fallbackInFlight.get(params);
+    fallbackRetryAt = 0;
+    fallbackFailureDelayMs = 30_000;
+    return { ...data, cached: coalesced };
+  } catch (error) {
+    if (Date.now() >= fallbackRetryAt) {
+      fallbackRetryAt = Date.now() + fallbackFailureDelayMs;
+      fallbackFailureDelayMs = Math.min(fallbackFailureDelayMs * 2, 300_000);
+    }
+    throw error;
+  } finally {
+    fallbackInFlight.delete(params);
+  }
+}
+
+async function respondWithFallback(bounds, response) {
+  try {
+    const data = await requestFallbackAircraft(bounds);
+    response.setHeader("X-AeroAM-Source", "adsb.lol");
+    response.setHeader("Cache-Control", "public, max-age=10");
+    return response.json(data);
+  } catch (error) {
+    if (error.code !== "provider_backoff") console.error("ADS-B fallback request failed:", error.message);
+    const centerLat = (bounds.lamin + bounds.lamax) / 2;
+    const centerLon = (bounds.lomin + bounds.lomax) / 2;
+    const corners = [
+      [bounds.lamin, bounds.lomin], [bounds.lamin, bounds.lomax],
+      [bounds.lamax, bounds.lomin], [bounds.lamax, bounds.lomax]
+    ];
+    const radiusNm = Math.max(1, Math.min(250, Math.ceil(Math.max(...corners.map(([lat, lon]) =>
+      distanceKmBetween(centerLat, centerLon, lat, lon))) / 1.852)));
+    const params = [centerLat.toFixed(3), centerLon.toFixed(3), radiusNm,
+      bounds.lamin.toFixed(3), bounds.lomin.toFixed(3), bounds.lamax.toFixed(3), bounds.lomax.toFixed(3)].join(",");
+    const cached = fallbackCache.get(params);
+    if (cached && Date.now() - cached.fetchedAt < staleTtlMs) {
+      response.setHeader("X-AeroAM-Source", "adsb.lol");
+      response.setHeader("X-AeroAM-Cache", "STALE");
+      return response.json({ ...cached.data, cached: true, stale: true });
+    }
+    return null;
+  }
 }
 
 async function getOpenSkyAccessToken(forceRefresh = false) {
@@ -578,11 +694,15 @@ app.get("/api/aircraft", async (request, response) => {
   const cached = cache.get(cacheKey);
   if (cached && now - cached.fetchedAt < cacheTtlMs) {
     response.setHeader("X-AeroAM-Cache", "HIT");
+    response.setHeader("X-AeroAM-Source", cached.data.source);
     return response.json({ ...cached.data, cached: true });
   }
   if (now < openSkyRetryAt) {
+    const fallback = await respondWithFallback(bounds, response);
+    if (fallback) return fallback;
     if (cached && now - cached.fetchedAt < staleTtlMs) {
       response.setHeader("X-AeroAM-Cache", "STALE");
+      response.setHeader("X-AeroAM-Source", cached.data.source);
       return response.json({ ...cached.data, cached: true, stale: true, retryAfterSeconds: Math.ceil((openSkyRetryAt - now) / 1000) });
     }
     return apiError(response, 429, "rate_limited", "OpenSky's API credit limit has been reached.", Math.ceil((openSkyRetryAt - now) / 1000));
@@ -610,6 +730,8 @@ app.get("/api/aircraft", async (request, response) => {
         throw error;
       }
       const result = { time: data.time, states: data.states || [], source: "opensky", stale: false };
+      openSkyRetryAt = 0;
+      openSkyFailureDelayMs = 15_000;
       cache.set(cacheKey, { data: result, fetchedAt: Date.now() });
       while (cache.size > 500) cache.delete(cache.keys().next().value);
       return result;
@@ -620,12 +742,21 @@ app.get("/api/aircraft", async (request, response) => {
   try {
     const data = await upstreamRequest;
     response.setHeader("X-AeroAM-Cache", isCoalesced ? "COALESCED" : "MISS");
+    response.setHeader("X-AeroAM-Source", data.source);
     return response.json({ ...data, cached: isCoalesced });
   } catch (error) {
     console.error("OpenSky state-vector request failed:", error.message);
+    if (error.status !== 429) {
+      const delay = error.status === 401 || error.status === 403 ? 300_000 : openSkyFailureDelayMs;
+      openSkyRetryAt = Date.now() + delay;
+      openSkyFailureDelayMs = Math.min(openSkyFailureDelayMs * 2, 300_000);
+    }
+    const fallback = await respondWithFallback(bounds, response);
+    if (fallback) return fallback;
     const latest = cache.get(cacheKey);
     if (latest && Date.now() - latest.fetchedAt < staleTtlMs) {
       response.setHeader("X-AeroAM-Cache", "STALE");
+      response.setHeader("X-AeroAM-Source", latest.data.source);
       return response.json({
         ...latest.data,
         cached: true,
