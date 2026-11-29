@@ -113,12 +113,12 @@ body{overflow-x:hidden}
 .standby-mode #map{position:fixed;inset:0}
 .standby-mode .maplibregl-ctrl-attrib{opacity:.7}
 .standby-mode .plane-marker,.standby-mode .airport-marker,.standby-mode .iss-marker{pointer-events:none}
-.standby-mode .standby-overlay{display:flex!important;position:fixed;inset:0;z-index:8;background:#080b1024;backdrop-filter:none;pointer-events:none}
-.standby-center{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:220px}
+.standby-mode .standby-overlay{display:flex!important;position:fixed;inset:0;height:100vh;height:100dvh;z-index:8;background:#080b1024;backdrop-filter:none;pointer-events:none}
+.standby-center{display:flex;flex-direction:column;align-items:center;justify-content:center;width:min(100%,440px);min-width:220px}
 .standby-mode .standby-date{display:none}
 .standby-mode .standby-time{font-size:clamp(74px,12vw,142px);letter-spacing:-8px;text-shadow:0 4px 35px #0008}
 .standby-mode .standby-date{font-size:14px;letter-spacing:.25px;text-shadow:0 1px 9px #000}
-.standby-weather{display:flex;align-items:center;gap:12px;margin-top:20px;font:500 21px Manrope,sans-serif;text-shadow:0 1px 8px #000}
+.standby-weather{display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:20px;font:500 21px Manrope,sans-serif;text-align:center;text-shadow:0 1px 8px #000}
 .standby-weather span:first-child{font-size:24px}
 .standby-mode .standby-overlay button{display:none}
 .light-theme.standby-mode .standby-overlay{background:#ffffff18}
