@@ -276,7 +276,7 @@ select option{background:#171c25;color:#e8ebf0}
   *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
 
-.workspace-menu:not(.hidden){animation:menu-enter .2s cubic-bezier(.16,1,.3,1)}
+.workspace-menu.menu-open{animation:menu-enter .2s cubic-bezier(.16,1,.3,1)}
 @keyframes menu-enter{from{opacity:0;transform:translateY(-7px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
 .page-view.active{animation:page-enter .24s ease-out}
 @keyframes page-enter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
@@ -689,4 +689,108 @@ html{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
   .account-email-auth button{width:100%}
   .fullscreen-map-mode .main-content{padding-left:0;padding-right:0}
   .fullscreen-map-mode #map-page .map-card{height:calc(100dvh - 67px);border-radius:0}
+}
+
+html,body{min-height:100%;background:var(--bg)}
+.app-shell,.main-content{min-height:100vh;min-height:100dvh}
+.standby-mode .map-card,.standby-mode #map{height:100vh;height:100dvh}
+.standby-mode .topbar{height:calc(62px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top);padding-left:max(15px,env(safe-area-inset-left));padding-right:max(15px,env(safe-area-inset-right))}
+.fullscreen-map-mode .main-content{height:100vh;height:100dvh;min-height:0;padding:0}
+.fullscreen-map-mode .topbar,.fullscreen-map-mode #map-page .map-toolbar{display:none}
+.fullscreen-map-mode #map-page{display:block!important}
+.fullscreen-map-mode #map-page .map-card{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;min-height:0;border:0;border-radius:0;z-index:90}
+.workspace-menu,.column-menu,.search-results{
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  transform:translateY(-7px) scale(.985);
+  transition:opacity .18s ease,transform .2s cubic-bezier(.22,1,.36,1),visibility 0s linear .2s;
+}
+.workspace-menu.menu-open,.column-menu.menu-open,.search-results.menu-open{
+  opacity:1;
+  visibility:visible;
+  pointer-events:auto;
+  transform:translateY(0) scale(1);
+  transition:opacity .18s ease,transform .2s cubic-bezier(.22,1,.36,1),visibility 0s;
+}
+.panel-scrim,.settings-scrim,.account-scrim{
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  transition:opacity .28s ease,visibility 0s linear .28s;
+}
+.panel-scrim.open,.settings-scrim.open,.account-scrim.open{
+  opacity:1;
+  visibility:visible;
+  pointer-events:auto;
+  transition:opacity .28s ease,visibility 0s;
+}
+.detail-panel,.settings-drawer,.account-panel{
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s linear .34s;
+}
+.detail-panel.open,.settings-drawer.open,.account-panel.open{
+  opacity:1;
+  visibility:visible;
+  pointer-events:auto;
+  transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s;
+}
+.detail-panel{transform:translate(50%,calc(100% + 28px))}
+.detail-panel.open{transform:translate(50%,0)}
+.settings-drawer{transform:translateX(105%)}
+.settings-drawer.open{transform:translateX(0)}
+.account-panel{transform:translate(50%,calc(100% + 28px))}
+.account-panel.open{transform:translate(50%,0)}
+.detail-panel .panel-top,.account-panel .panel-top{background:var(--panel)}
+.page-view{display:block;opacity:0;transform:translateY(7px);transition:opacity .2s ease,transform .2s ease,display .2s allow-discrete}
+.page-view:not(.active){display:none}
+.page-view.active{opacity:1;transform:translateY(0);animation:page-enter .24s ease-out}
+@starting-style{.page-view.active{opacity:0;transform:translateY(7px)}}
+@supports (transition-behavior:allow-discrete){
+  .page-view{transition:opacity .2s ease,transform .2s ease,display .2s allow-discrete}
+  .page-view.active{animation:none}
+}
+.focus-flight-card{opacity:0;transform:translateY(8px);transition:opacity .32s ease,transform .32s cubic-bezier(.22,1,.36,1)}
+.focus-flight-card.route-visible{opacity:1;transform:translateY(0)}
+.focus-flight-map{display:block;width:100%;height:auto;min-height:110px;overflow:visible}
+.focus-flight-route{fill:none;stroke:var(--line);stroke-width:4;stroke-linecap:round;stroke-dasharray:3 10}
+.focus-flight-route-progress{fill:none;stroke:var(--accent);stroke-width:4;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:100;transition:stroke-dashoffset .2s linear}
+.focus-flight-airport-dot{fill:var(--panel);stroke:var(--accent);stroke-width:3}
+.focus-flight-plane{fill:var(--text);filter:drop-shadow(0 1px 5px #0008)}
+.focus-flight-map-label{fill:var(--muted);font:600 16px "DM Mono",monospace}
+.focus-flight-callsign{display:block}
+.promo-card{display:grid;gap:9px;max-width:760px;margin:0 auto 8vh;padding:22px 26px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(120deg,var(--panel-2),var(--panel));color:var(--text);text-decoration:none;transition:transform .24s cubic-bezier(.2,.8,.2,1),border-color .2s ease,box-shadow .2s ease}
+.promo-card strong{font:700 20px Manrope,sans-serif}
+.promo-card>span:last-child{color:var(--muted);font-size:11px}
+.promo-card:hover{transform:translateY(-3px);border-color:var(--accent);box-shadow:0 12px 32px #0002}
+select{transition:background-color .2s ease,border-color .2s ease,box-shadow .2s ease,transform .2s cubic-bezier(.2,.8,.2,1)}
+select:hover{box-shadow:0 4px 14px #0002}
+select:focus-visible,select:open{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent),transparent 82%);outline:none}
+option{background:var(--panel);color:var(--text)}
+.plane-marker.marker-entering{animation:plane-appear .28s ease-out both}
+.plane-marker.marker-entering .plane-glyph{animation:plane-scale-in .28s cubic-bezier(.22,1,.36,1) both}
+@keyframes plane-appear{from{opacity:0}to{opacity:1}}
+@keyframes plane-scale-in{from{transform:scale(.84)}to{transform:scale(1)}}
+@supports selector(select::picker(select)){
+  select{appearance:base-select}
+  select::picker(select){appearance:base-select;border:1px solid var(--line);border-radius:12px;padding:5px;background:var(--panel);color:var(--text);box-shadow:0 14px 36px #0005;opacity:0;transform:translateY(-5px) scale(.99);transition:opacity .16s ease,transform .18s ease,overlay .16s allow-discrete,display .16s allow-discrete}
+  select:open::picker(select){opacity:1;transform:translateY(0) scale(1)}
+  select::picker-icon{transition:transform .18s ease}
+  select:open::picker-icon{transform:rotate(180deg)}
+  option{min-height:36px;border-radius:7px;padding:8px 10px}
+}
+@media(max-width:760px){
+  .standby-mode .map-card{height:100vh;height:100dvh}
+  .detail-panel{bottom:max(8px,env(safe-area-inset-bottom));max-height:calc(76dvh - env(safe-area-inset-top))}
+  .account-panel{bottom:max(8px,env(safe-area-inset-bottom));max-height:calc(76dvh - env(safe-area-inset-top))}
+  .fullscreen-map-mode #map-page .map-card{height:100vh;height:100dvh}
+}
+@media(max-width:540px){
+  .promo-card{margin:0 0 28px;padding:19px}
+  .focus-flight-map{min-height:90px}
+}
+@media(prefers-reduced-motion:reduce){
+  .focus-flight-card,.focus-flight-route-progress{transition:none}
 }

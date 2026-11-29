@@ -80,7 +80,7 @@
   let sortKey = "callsign";
   let sortAscending = true;
   let searchTimer;
-  let supabaseClient;
+  let accountAvailable = false;
   let accountUser = null;
   let accountHydrating = false;
   let accountDataVersion = 0;
@@ -212,6 +212,21 @@
     if (text !== undefined) node.textContent = text;
     return node;
   };
+  const menuCloseTimers = new WeakMap();
+  function setAnimatedMenu(menu, open) {
+    clearTimeout(menuCloseTimers.get(menu));
+    if (open) {
+      menu.classList.remove("hidden");
+      requestAnimationFrame(() => {
+        if (!menu.classList.contains("hidden")) menu.classList.add("menu-open");
+      });
+    } else {
+      menu.classList.remove("menu-open");
+      menuCloseTimers.set(menu, setTimeout(() => {
+        if (!menu.classList.contains("menu-open")) menu.classList.add("hidden");
+      }, 200));
+    }
+  }
   function loadTrackHistory() {
     try {
       const saved = JSON.parse(localStorage.getItem(historyKey) || "{}");
@@ -330,30 +345,24 @@
     };
   }
   function scheduleAccountSync() {
-    if (!accountUser || !supabaseClient || accountHydrating) return;
+    if (!accountUser || !accountAvailable || accountHydrating) return;
     clearTimeout(accountSyncTimer);
     accountSyncTimer = setTimeout(async () => {
       const version = ++accountDataVersion;
-      const payload = accountPayload();
-      let error;
       try {
-        ({ error } = await supabaseClient.from("aeroam_user_data").upsert({
-          user_id: accountUser.id,
-          payload,
-          updated_at: new Date().toISOString()
-        }));
-      } catch (syncError) {
+        const response = await fetch("/api/account/data", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ payload: accountPayload() })
+        });
+        const result = await response.json();
         if (version !== accountDataVersion) return;
-        console.error("Could not sync AeroAM account data.", syncError);
-        $("account-status").textContent = "Signed in, but data sync is temporarily unavailable.";
-        return;
-      }
-      if (version !== accountDataVersion) return;
-      if (error) {
+        if (!response.ok) throw new Error(result.error?.message || `Account data sync returned HTTP ${response.status}`);
+        $("account-status").textContent = `Signed in as ${accountUser.email} · Synced`;
+      } catch (error) {
+        if (version !== accountDataVersion) return;
         console.error("Could not sync AeroAM account data.", error);
         $("account-status").textContent = "Signed in, but data sync is temporarily unavailable.";
-      } else {
-        $("account-status").textContent = `Signed in as ${accountUser.email || accountUser.user_metadata?.full_name || "Google account"} · Synced`;
       }
     }, 1400);
   }
@@ -366,146 +375,129 @@
     return [...merged.values()];
   }
   async function loadAccountData() {
-    if (!accountUser || !supabaseClient) return;
+    if (!accountUser || !accountAvailable) return;
     const user = accountUser;
-    let data;
-    let error;
     try {
-      ({ data, error } = await supabaseClient.from("aeroam_user_data").select("payload").eq("user_id", user.id).maybeSingle());
-    } catch (loadError) {
-      console.error("Could not load AeroAM account data.", loadError);
-      $("account-status").textContent = "Signed in, but saved account data could not be loaded.";
-      return;
-    }
-    if (error) {
+      const response = await fetch("/api/account/data", { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error?.message || `Account data returned HTTP ${response.status}`);
+      const remote = data.payload;
+      if (remote && typeof remote === "object") {
+        accountHydrating = true;
+        const localUpdatedAt = Number(localStorage.getItem("aeroam-settings-updated-v1")) || 0;
+        const remoteUpdatedAt = Number(remote.settingsUpdatedAt) || 0;
+        const location = Number(remote.settings?.location?.updatedAt || 0) > Number(settings.location?.updatedAt || 0)
+          ? remote.settings.location
+          : settings.location;
+        if (remoteUpdatedAt > localUpdatedAt && remote.settings && typeof remote.settings === "object") {
+          settings = { ...defaults, ...remote.settings, standby: true, location };
+          localStorage.setItem(storageKey, JSON.stringify(settings));
+          localStorage.setItem("aeroam-settings-updated-v1", String(remoteUpdatedAt));
+        } else if (location !== settings.location) {
+          settings.location = location;
+          localStorage.setItem(storageKey, JSON.stringify(settings));
+        }
+        flightLogs.splice(0, flightLogs.length, ...mergeAccountList(flightLogs, remote.flightLogs, "id"));
+        recentlyTracked.splice(0, recentlyTracked.length, ...mergeAccountList(recentlyTracked, remote.recentlyTracked, "icao").slice(0, 100));
+        savedLocations.splice(0, savedLocations.length, ...mergeAccountList(savedLocations, remote.savedLocations, "key").slice(0, 100));
+        localStorage.setItem("aeroam-flight-log-v1", JSON.stringify(flightLogs));
+        localStorage.setItem("aeroam-recent-aircraft-v1", JSON.stringify(recentlyTracked));
+        localStorage.setItem("aeroam-saved-locations-v1", JSON.stringify(savedLocations));
+        accountHydrating = false;
+        syncSettingsControls();
+        renderFlightLog();
+        renderRecentlyTracked();
+        renderAccountLocations();
+        scheduleAccountSync();
+      } else {
+        scheduleAccountSync();
+      }
+      if (user.id === accountUser?.id) updateAccountStatus();
+    } catch (error) {
+      accountHydrating = false;
       console.error("Could not load AeroAM account data.", error);
       $("account-status").textContent = "Signed in, but saved account data could not be loaded.";
-      return;
     }
-    const remote = data?.payload;
-    if (remote && typeof remote === "object") {
-      accountHydrating = true;
-      const localUpdatedAt = Number(localStorage.getItem("aeroam-settings-updated-v1")) || 0;
-      const remoteUpdatedAt = Number(remote.settingsUpdatedAt) || 0;
-      const location = Number(remote.settings?.location?.updatedAt || 0) > Number(settings.location?.updatedAt || 0)
-        ? remote.settings.location
-        : settings.location;
-      if (remoteUpdatedAt > localUpdatedAt && remote.settings && typeof remote.settings === "object") {
-        settings = { ...defaults, ...remote.settings, standby: true, location };
-        localStorage.setItem(storageKey, JSON.stringify(settings));
-        localStorage.setItem("aeroam-settings-updated-v1", String(remoteUpdatedAt));
-      } else if (location !== settings.location) {
-        settings.location = location;
-        localStorage.setItem(storageKey, JSON.stringify(settings));
-      }
-      flightLogs.splice(0, flightLogs.length, ...mergeAccountList(flightLogs, remote.flightLogs, "id"));
-      recentlyTracked.splice(0, recentlyTracked.length, ...mergeAccountList(recentlyTracked, remote.recentlyTracked, "icao").slice(0, 100));
-      savedLocations.splice(0, savedLocations.length, ...mergeAccountList(savedLocations, remote.savedLocations, "key").slice(0, 100));
-      localStorage.setItem("aeroam-flight-log-v1", JSON.stringify(flightLogs));
-      localStorage.setItem("aeroam-recent-aircraft-v1", JSON.stringify(recentlyTracked));
-      localStorage.setItem("aeroam-saved-locations-v1", JSON.stringify(savedLocations));
-      accountHydrating = false;
-      syncSettingsControls();
-      renderFlightLog();
-      renderRecentlyTracked();
-      renderAccountLocations();
-      scheduleAccountSync();
-    } else {
-      scheduleAccountSync();
-    }
-    if (user.id === accountUser?.id) updateAccountStatus();
   }
   function updateAccountStatus() {
     const status = $("account-status");
-    const signIn = $("account-sign-in");
     const signOut = $("account-sign-out");
-    if (!supabaseClient) {
-      status.textContent = "Account sync requires SUPABASE_URL and SUPABASE_ANON_KEY in this deployment.";
-      signIn.classList.add("hidden");
+    const authForm = document.querySelector(".account-email-auth");
+    if (!accountAvailable) {
+      status.textContent = "Persistent accounts are unavailable until DATABASE_URL is configured for this deployment.";
       signOut.classList.add("hidden");
-      document.querySelector(".account-email-auth").classList.add("hidden");
+      authForm.classList.remove("hidden");
       $("account-email-sign-in").disabled = true;
       $("account-email-sign-up").disabled = true;
       return;
     }
     if (accountUser) {
-      status.textContent = `Signed in as ${accountUser.email || accountUser.user_metadata?.full_name || "account"}`;
-      signIn.classList.add("hidden");
+      status.textContent = `Signed in as ${accountUser.email}`;
       signOut.classList.remove("hidden");
-      document.querySelector(".account-email-auth").classList.add("hidden");
+      authForm.classList.add("hidden");
     } else {
-      status.textContent = "Sign in with Google or email to sync your flight log, saved locations and settings.";
-      signIn.classList.remove("hidden");
+      status.textContent = "Create an account or sign in with email to sync your flight log, saved locations and settings.";
       signOut.classList.add("hidden");
       $("account-email-sign-in").disabled = false;
       $("account-email-sign-up").disabled = false;
-      document.querySelector(".account-email-auth").classList.remove("hidden");
+      authForm.classList.remove("hidden");
     }
   }
   async function initializeAccount() {
     try {
-      const response = await fetch("/api/config", { cache: "no-store" });
-      if (!response.ok) throw new Error(`Account configuration returned HTTP ${response.status}`);
-      const config = await response.json();
-      if (!config.supabaseUrl || !config.supabaseAnonKey) {
+      const configResponse = await fetch("/api/account/config", { cache: "no-store" });
+      if (!configResponse.ok) throw new Error(`Account configuration returned HTTP ${configResponse.status}`);
+      const config = await configResponse.json();
+      accountAvailable = config.configured === true;
+      if (!accountAvailable) {
         updateAccountStatus();
         return;
       }
-      if (!window.supabase?.createClient) throw new Error("Supabase authentication library did not load.");
-      supabaseClient = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-      supabaseClient.auth.onAuthStateChange((_event, session) => {
-        accountUser = session?.user || null;
-        updateAccountStatus();
-        if (accountUser) setTimeout(loadAccountData, 0);
-      });
-      const { data, error } = await supabaseClient.auth.getSession();
-      if (error) throw error;
-      accountUser = data.session?.user || null;
+      const response = await fetch("/api/account/session", { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error?.message || `Account session returned HTTP ${response.status}`);
+      accountUser = data.user;
       updateAccountStatus();
       if (accountUser) await loadAccountData();
     } catch (error) {
       console.error("Could not initialize AeroAM account sign-in.", error);
-      $("account-status").textContent = "Account sign-in could not be initialized. Check the Supabase deployment settings.";
-      $("account-sign-in").classList.add("hidden");
-    }
-  }
-  async function signInWithGoogle() {
-    if (!supabaseClient) return;
-    const { error } = await supabaseClient.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: `${location.origin}${location.pathname}` }
-    });
-    if (error) {
-      console.error("Google sign-in failed.", error);
-      showMessage("Google sign-in could not start. Check the Supabase OAuth provider configuration.");
+      $("account-status").textContent = "Account sign-in is temporarily unavailable. Please try again later.";
     }
   }
   async function signInWithEmail(createAccount = false) {
-    if (!supabaseClient) return;
     const email = $("account-email").value.trim();
     const password = $("account-password").value;
     if (!$("account-email").reportValidity() || !$("account-password").reportValidity()) return;
     try {
-      const result = createAccount
-        ? await supabaseClient.auth.signUp({ email, password })
-        : await supabaseClient.auth.signInWithPassword({ email, password });
-      if (result.error) {
-        console.error(createAccount ? "Email account creation failed." : "Email sign-in failed.", result.error);
-        $("account-status").textContent = result.error.message;
+      const response = await fetch(createAccount ? "/api/account/register" : "/api/account/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password })
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        $("account-status").textContent = result.error?.message || "Email sign-in failed.";
         return;
       }
-      if (createAccount && !result.data.session) {
-        $("account-status").textContent = "Account created. Check your email to confirm the address, then sign in.";
-      }
+      accountUser = result.user;
+      updateAccountStatus();
+      await loadAccountData();
     } catch (error) {
       console.error(createAccount ? "Email account creation failed." : "Email sign-in failed.", error);
       $("account-status").textContent = "Email authentication is temporarily unavailable. Please try again.";
     }
   }
   async function signOutAccount() {
-    if (!supabaseClient) return;
-    const { error } = await supabaseClient.auth.signOut();
-    if (error) {
+    clearTimeout(accountSyncTimer);
+    accountDataVersion += 1;
+    try {
+      const response = await fetch("/api/account/logout", { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || `Sign-out returned HTTP ${response.status}`);
+      accountUser = null;
+      $("account-password").value = "";
+      updateAccountStatus();
+    } catch (error) {
       console.error("AeroAM sign-out failed.", error);
       showMessage("Could not sign out. Please try again.");
     }
@@ -587,7 +579,7 @@
   async function refreshAircraft() {
     if (!map) return;
     if (Date.now() < nextAircraftRefreshAt) return;
-    const minimumInterval = 18_000 - (Date.now() - lastAircraftRefreshAt);
+    const minimumInterval = 3_000 - (Date.now() - lastAircraftRefreshAt);
     if (minimumInterval > 0) {
       clearTimeout(refreshDebounceTimer);
       refreshDebounceTimer = setTimeout(() => {
@@ -1168,7 +1160,7 @@
     if (settings.detailed && loadDetails) enrichAircraftDetails(flight);
     $("detail-panel").classList.add("open");
     $("detail-panel").setAttribute("aria-hidden", "false");
-    $("panel-scrim").classList.remove("hidden");
+    $("panel-scrim").classList.add("open");
   }
   async function shareSelectedAircraft() {
     if (!selectedIcao) return;
@@ -1354,7 +1346,7 @@
     content.append(list);
     $("detail-panel").classList.add("open");
     $("detail-panel").setAttribute("aria-hidden", "false");
-    $("panel-scrim").classList.remove("hidden");
+    $("panel-scrim").classList.add("open");
   }
   function openAirport(place, name) {
     $("detail-share").classList.add("hidden");
@@ -1452,8 +1444,22 @@
     content.append(atc);
     $("detail-panel").classList.add("open");
     $("detail-panel").setAttribute("aria-hidden", "false");
-    $("panel-scrim").classList.remove("hidden");
+    $("panel-scrim").classList.add("open");
   }
+  async function loadAirportLocalTime(place, target) {
+    if (!target) return;
+    try {
+      const params = new URLSearchParams({ latitude: String(place.lat), longitude: String(place.lon), current: "temperature_2m", timezone: "auto" });
+      const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
+      if (!response.ok) throw new Error(`Timezone lookup returned HTTP ${response.status}`);
+      const result = await response.json();
+      target.textContent = `${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: result.timezone })} · ${result.timezone}`;
+    } catch (error) {
+      console.error("Airport local-time lookup failed.", error);
+      target.closest(".detail-field")?.remove();
+    }
+  }
+
   async function loadAirportMetar(icao, target) {
     try {
       const response = await fetch(`/api/metar?ids=${encodeURIComponent(icao)}`);
@@ -1462,20 +1468,6 @@
       if (!metar) {
         target.textContent = "No recent METAR was reported for this airport.";
         return;
-      }
-      async function loadAirportLocalTime(place, target) {
-        if (!target) return;
-        try {
-          const params = new URLSearchParams({ latitude: String(place.lat), longitude: String(place.lon), current: "temperature_2m", timezone: "auto" });
-          const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
-          if (!response.ok) throw new Error(`Timezone lookup returned HTTP ${response.status}`);
-          const result = await response.json();
-          const time = result.current?.time ? new Date(result.current.time) : new Date();
-          target.textContent = `${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: result.timezone })} · ${result.timezone}`;
-        } catch (error) {
-          console.error("Airport local-time lookup failed.", error);
-          target.closest(".detail-field")?.remove();
-        }
       }
       const wind = metar.wspd == null ? "—" : `${metar.wdir === "VRB" ? "Variable" : `${metar.wdir}°`} at ${metar.wspd} kt${metar.wgst ? `, gusting ${metar.wgst} kt` : ""}`;
       target.replaceChildren();
@@ -1615,16 +1607,17 @@
       });
     });
   }
-  async function loadIncidents() {
+  async function loadIncidents(refresh = false) {
     const list = $("incident-list");
     list.replaceChildren(el("div", "empty-row", "Loading recent aviation reports…"));
     try {
-      const response = await fetch("/api/incidents");
+      const response = await fetch(`/api/incidents${refresh ? "?refresh=1" : ""}`, { cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error?.message || `Incident feed returned HTTP ${response.status}`);
       if (!data.incidents?.length) throw new Error("No recent incident reports were returned.");
       incidentReports = data.incidents;
       renderIncidentReports();
+      if (data.stale) showMessage("Showing cached Aviation Herald reports; a refresh will be retried.");
     } catch (error) {
       console.error("Unable to load aviation incidents.", error);
       const retry = el("div", "empty-row", "The external incident feed is temporarily unavailable.");
@@ -1971,19 +1964,72 @@
     const { origin, destination, model, routeKm, callSign } = focusFlightRoute;
     const from = origin.iata || origin.icao;
     const to = destination.iata || destination.icao;
-    const track = el("div", "focus-flight-track");
-    const fill = el("span", "focus-flight-progress");
-    fill.style.width = `${Math.max(0, Math.min(1, progress)) * 100}%`;
-    const plane = el("span", "focus-flight-plane", "✈");
-    plane.style.left = `${Math.max(0, Math.min(1, progress)) * 100}%`;
-    track.append(fill, plane);
-    card.replaceChildren(
-      el("span", "eyebrow", progress >= 1 ? "ARRIVED · SIMULATED FLIGHT" : "IN FLIGHT · SIMULATED ROUTE"),
-      el("strong", "focus-flight-callsign", `${callSign} · ${model.model}`),
-      el("div", "focus-flight-airports", `${from}  ${origin.name}  →  ${to}  ${destination.name}`),
-      track,
-      el("small", "", `${Math.round(routeKm).toLocaleString()} km · Flight Mode is a visual focus companion, not live flight tracking.`)
-    );
+    if (card.dataset.routeId !== callSign) {
+      const svgNamespace = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNamespace, "svg");
+      svg.setAttribute("class", "focus-flight-map");
+      svg.setAttribute("viewBox", "0 0 1000 180");
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", `Simulated route from ${origin.name} to ${destination.name}`);
+      const routePath = document.createElementNS(svgNamespace, "path");
+      routePath.setAttribute("class", "focus-flight-route");
+      routePath.setAttribute("d", "M 90 82 C 280 0, 720 164, 910 82");
+      const progressPath = document.createElementNS(svgNamespace, "path");
+      progressPath.setAttribute("class", "focus-flight-route-progress");
+      progressPath.setAttribute("pathLength", "100");
+      progressPath.setAttribute("stroke-dasharray", "100");
+      progressPath.setAttribute("d", routePath.getAttribute("d"));
+      const originDot = document.createElementNS(svgNamespace, "circle");
+      originDot.setAttribute("class", "focus-flight-airport-dot");
+      originDot.setAttribute("cx", "90");
+      originDot.setAttribute("cy", "82");
+      originDot.setAttribute("r", "7");
+      const destinationDot = document.createElementNS(svgNamespace, "circle");
+      destinationDot.setAttribute("class", "focus-flight-airport-dot");
+      destinationDot.setAttribute("cx", "910");
+      destinationDot.setAttribute("cy", "82");
+      destinationDot.setAttribute("r", "7");
+      const plane = document.createElementNS(svgNamespace, "g");
+      plane.setAttribute("class", "focus-flight-plane");
+      const aircraftShape = document.createElementNS(svgNamespace, "path");
+      aircraftShape.setAttribute("d", "M21.5 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13.5 19v-5.5z");
+      aircraftShape.setAttribute("transform", "translate(-12 -12)");
+      plane.append(aircraftShape);
+      const originLabel = document.createElementNS(svgNamespace, "text");
+      originLabel.setAttribute("class", "focus-flight-map-label");
+      originLabel.setAttribute("x", "90");
+      originLabel.setAttribute("y", "145");
+      originLabel.textContent = from;
+      const destinationLabel = document.createElementNS(svgNamespace, "text");
+      destinationLabel.setAttribute("class", "focus-flight-map-label");
+      destinationLabel.setAttribute("x", "910");
+      destinationLabel.setAttribute("y", "145");
+      destinationLabel.setAttribute("text-anchor", "end");
+      destinationLabel.textContent = to;
+      svg.append(routePath, progressPath, originDot, destinationDot, plane, originLabel, destinationLabel);
+      card.replaceChildren(
+        el("span", "eyebrow focus-flight-status"),
+        el("strong", "focus-flight-callsign", `${callSign} · ${model.model}`),
+        el("div", "focus-flight-airports", `${from}  ${origin.name}  →  ${to}  ${destination.name}`),
+        svg,
+        el("small", "", `${Math.round(routeKm).toLocaleString()} km · Flight Mode is a visual focus companion, not live flight tracking.`)
+      );
+      card.dataset.routeId = callSign;
+      card.classList.remove("hidden", "route-visible");
+      requestAnimationFrame(() => card.classList.add("route-visible"));
+    }
+    const fraction = Math.max(0, Math.min(1, progress));
+    const path = card.querySelector(".focus-flight-route-progress");
+    const plane = card.querySelector(".focus-flight-plane");
+    const status = card.querySelector(".focus-flight-status");
+    path.setAttribute("stroke-dashoffset", String((1 - fraction) * 100));
+    status.textContent = fraction >= 1 ? "ARRIVED · SIMULATED FLIGHT" : "IN FLIGHT · SIMULATED ROUTE";
+    const totalLength = path.getTotalLength();
+    const position = path.getPointAtLength(totalLength * fraction);
+    const previousPosition = path.getPointAtLength(Math.max(0, totalLength * fraction - 1));
+    const nextPosition = path.getPointAtLength(Math.min(totalLength, totalLength * fraction + 1));
+    const angle = Math.atan2(nextPosition.y - previousPosition.y, nextPosition.x - previousPosition.x) * 180 / Math.PI + 90;
+    plane.setAttribute("transform", `translate(${position.x} ${position.y}) rotate(${angle})`);
     card.classList.remove("hidden");
   }
   function renderAircraftLibrary() {
@@ -2535,8 +2581,17 @@
   async function toggleMapFullscreen() {
     try {
       const mapCard = $("map-card");
-      if (document.fullscreenElement === mapCard) await document.exitFullscreen();
-      else await mapCard.requestFullscreen?.();
+      const cssFullscreen = document.body.classList.contains("fullscreen-map-mode");
+      if (document.fullscreenElement === mapCard) {
+        await document.exitFullscreen();
+      } else if (cssFullscreen) {
+        document.body.classList.remove("fullscreen-map-mode");
+      } else if (mapCard.requestFullscreen) {
+        await mapCard.requestFullscreen();
+      } else {
+        document.body.classList.add("fullscreen-map-mode");
+      }
+      requestAnimationFrame(() => map?.resize());
     } catch (error) {
       console.error("Map fullscreen mode could not start.", error);
       showMessage("Map fullscreen is unavailable in this browser.");
@@ -2588,7 +2643,7 @@
     }
     const resultBox = $("search-results");
     resultBox.replaceChildren(el("button", "", "Searching locations…"));
-    resultBox.classList.remove("hidden");
+    setAnimatedMenu(resultBox, true);
     try {
       const params = new URLSearchParams({ q: trimmed });
       const response = await fetch(`/api/geocode?${params}`);
@@ -2600,7 +2655,7 @@
         const button = el("button");
         button.append(el("span", "", place.name || place.display_name.split(",")[0]), el("small", "", place.display_name));
         button.addEventListener("click", () => {
-          resultBox.classList.add("hidden");
+          setAnimatedMenu(resultBox, false);
           selectLocation({ lat: Number(place.lat), lon: Number(place.lon), name: place.display_name.split(",").slice(0, 2).join(",") });
         });
         resultBox.append(button);
@@ -2643,12 +2698,12 @@
   function setStandby(enabled) {
     settings.standby = enabled;
     if (enabled) {
-      $("workspace-menu").classList.add("hidden");
+      setAnimatedMenu($("workspace-menu"), false);
       $("workspace-button").setAttribute("aria-expanded", "false");
       closeSettings();
       $("detail-panel").classList.remove("open");
       $("detail-panel").setAttribute("aria-hidden", "true");
-      $("panel-scrim").classList.add("hidden");
+      $("panel-scrim").classList.remove("open");
     }
     document.body.classList.toggle("standby-mode", enabled);
     $("standby-overlay").classList.toggle("hidden", !enabled);
@@ -2825,7 +2880,7 @@
     closeAccount();
     $("settings-drawer").classList.add("open");
     $("settings-drawer").setAttribute("aria-hidden", "false");
-    $("settings-scrim").classList.remove("hidden");
+    $("settings-scrim").classList.add("open");
   }
   function openAccount() {
     closeSettings();
@@ -2833,12 +2888,12 @@
     renderAccountLocations();
     $("account-panel").classList.add("open");
     $("account-panel").setAttribute("aria-hidden", "false");
-    $("account-scrim").classList.remove("hidden");
+    $("account-scrim").classList.add("open");
   }
   function closeAccount() {
     $("account-panel").classList.remove("open");
     $("account-panel").setAttribute("aria-hidden", "true");
-    $("account-scrim").classList.add("hidden");
+    $("account-scrim").classList.remove("open");
   }
   function renderColumnMenu() {
     const menu = $("column-menu");
@@ -2891,12 +2946,12 @@
   function closeSettings() {
     $("settings-drawer").classList.remove("open");
     $("settings-drawer").setAttribute("aria-hidden", "true");
-    $("settings-scrim").classList.add("hidden");
+    $("settings-scrim").classList.remove("open");
   }
   function closeDetails() {
     $("detail-panel").classList.remove("open");
     $("detail-panel").setAttribute("aria-hidden", "true");
-    $("panel-scrim").classList.add("hidden");
+    $("panel-scrim").classList.remove("open");
     selectedIcao = "";
     updateAircraftTrail();
     renderAircraft();
@@ -2921,7 +2976,7 @@
     };
     $("page-eyebrow").textContent = labels[pageId][0];
     $("page-title").textContent = labels[pageId][1];
-    $("workspace-menu").classList.add("hidden");
+    setAnimatedMenu($("workspace-menu"), false);
     $("workspace-button").setAttribute("aria-expanded", "false");
     setStandby(false);
     if (pageId === "map-page" && map) setTimeout(() => map.resize(), 50);
@@ -2947,14 +3002,15 @@
     clearTimeout(searchTimer);
     const query = $("location-search").value.trim();
     if (query.length >= 3 && !/^-?\d/.test(query)) searchTimer = setTimeout(() => searchLocation(query), 1100);
-    else $("search-results").classList.add("hidden");
+    else setAnimatedMenu($("search-results"), false);
   });
   document.addEventListener("click", (event) => {
-    if (!event.target.closest(".search-wrap")) $("search-results").classList.add("hidden");
+    if (!event.target.closest(".search-wrap")) setAnimatedMenu($("search-results"), false);
   });
   $("locate-button").addEventListener("click", () => geolocate(false));
   $("standby-button").addEventListener("click", () => setStandby(!settings.standby));
   $("standby-exit").addEventListener("click", () => setStandby(false));
+  document.addEventListener("contextmenu", (event) => event.preventDefault());
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") { setStandby(false); closeSettings(); closeAccount(); closeDetails(); } });
   $("zoom-in").addEventListener("click", () => map?.zoomIn());
   $("zoom-out").addEventListener("click", () => map?.zoomOut());
@@ -3109,7 +3165,7 @@
     setPage("map-page");
     map?.flyTo({ center: [airport.lon, airport.lat], zoom: 10, duration: 1200 });
   });
-  $("incidents-refresh").addEventListener("click", loadIncidents);
+  $("incidents-refresh").addEventListener("click", () => loadIncidents(true));
   $("incident-sort").addEventListener("change", (event) => {
     incidentSort = event.target.value;
     renderIncidentReports();
@@ -3129,19 +3185,20 @@
     menuClickReset = setTimeout(() => { menuClickCount = 0; }, 1800);
     if (menuClickCount >= 4) {
       menuClickCount = 0;
-      $("workspace-menu").classList.add("hidden");
+      setAnimatedMenu($("workspace-menu"), false);
       $("workspace-button").setAttribute("aria-expanded", "false");
       zoomToNearestAirport();
       return;
     }
     const menu = $("workspace-menu");
-    const open = menu.classList.toggle("hidden") === false;
+    const open = !menu.classList.contains("menu-open");
+    setAnimatedMenu(menu, open);
     $("workspace-button").setAttribute("aria-expanded", String(open));
   });
   $("menu-settings").addEventListener("click", () => {
     menuClickCount = 0;
     clearTimeout(menuClickReset);
-    $("workspace-menu").classList.add("hidden");
+    setAnimatedMenu($("workspace-menu"), false);
     $("workspace-button").setAttribute("aria-expanded", "false");
     setStandby(false);
     openSettings();
@@ -3149,14 +3206,14 @@
   $("menu-account").addEventListener("click", () => {
     menuClickCount = 0;
     clearTimeout(menuClickReset);
-    $("workspace-menu").classList.add("hidden");
+    setAnimatedMenu($("workspace-menu"), false);
     $("workspace-button").setAttribute("aria-expanded", "false");
     openAccount();
   });
   $("menu-cast").addEventListener("click", () => {
     menuClickCount = 0;
     clearTimeout(menuClickReset);
-    $("workspace-menu").classList.add("hidden");
+    setAnimatedMenu($("workspace-menu"), false);
     $("workspace-button").setAttribute("aria-expanded", "false");
     openCastDisplay();
   });
@@ -3164,7 +3221,6 @@
   $("settings-scrim").addEventListener("click", closeSettings);
   $("account-close").addEventListener("click", closeAccount);
   $("account-scrim").addEventListener("click", closeAccount);
-  $("account-sign-in").addEventListener("click", signInWithGoogle);
   $("account-email-sign-in").addEventListener("click", () => signInWithEmail(false));
   $("account-email-sign-up").addEventListener("click", () => signInWithEmail(true));
   $("account-sign-out").addEventListener("click", signOutAccount);
@@ -3295,12 +3351,12 @@
   });
   $("columns-button").addEventListener("click", () => {
     renderColumnMenu();
-    $("column-menu").classList.toggle("hidden");
+    setAnimatedMenu($("column-menu"), $("column-menu").classList.contains("hidden"));
   });
   document.addEventListener("click", (event) => {
-    if (!event.target.closest(".board-tools")) $("column-menu").classList.add("hidden");
+    if (!event.target.closest(".board-tools")) setAnimatedMenu($("column-menu"), false);
     if (!event.target.closest(".workspace-menu-wrap")) {
-      $("workspace-menu").classList.add("hidden");
+      setAnimatedMenu($("workspace-menu"), false);
       $("workspace-button").setAttribute("aria-expanded", "false");
     }
   });

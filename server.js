@@ -1,8 +1,12 @@
 "use strict";
 
 const express = require("express");
+const { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash } = require("node:crypto");
+const { promisify } = require("node:util");
+const { Pool } = require("pg");
 
 const app = express();
+const scryptAsync = promisify(scrypt);
 const port = Number.parseInt(process.env.PORT || "3000", 10);
 const host = "0.0.0.0";
 const publicDirectory = __dirname;
@@ -17,6 +21,13 @@ let openSkyFailureDelayMs = 15_000;
 let fallbackRetryAt = 0;
 let fallbackFailureDelayMs = 30_000;
 const fallbackMaxRetryMs = 60_000;
+const accountSessionTtlMs = 30 * 24 * 60 * 60 * 1000;
+const accountPool = process.env.DATABASE_URL ? new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 5,
+  connectionTimeoutMillis: 10_000,
+  ...(process.env.PGSSLMODE === "require" ? { ssl: { rejectUnauthorized: false } } : {})
+}) : null;
 const cache = new Map();
 const inFlight = new Map();
 const fallbackCache = new Map();
@@ -35,17 +46,205 @@ let geocodeQueue = Promise.resolve();
 let geocodeLastRequestAt = 0;
 let openSkyToken;
 let tokenRequest;
+let accountSchemaRequest;
+let incidentRequest;
 
 app.disable("x-powered-by");
+app.use(express.json({ limit: "256kb" }));
+if (accountPool) accountPool.on("error", (error) => console.error("Account database connection error:", error.message));
 app.get("/health", (_request, response) => {
   response.status(200).type("text/plain").send("ok");
 });
-app.get("/api/config", (_request, response) => {
+app.get("/api/account/config", (_request, response) => {
   response.setHeader("Cache-Control", "no-store");
-  response.json({
-    supabaseUrl: process.env.SUPABASE_URL || "",
-    supabaseAnonKey: process.env.SUPABASE_ANON_KEY || ""
-  });
+  response.json({ configured: Boolean(accountPool) });
+});
+
+async function ensureAccountSchema() {
+  if (!accountPool) throw new Error("Account database is not configured");
+  if (!accountSchemaRequest) {
+    accountSchemaRequest = accountPool.query(`
+      CREATE TABLE IF NOT EXISTS aeroam_accounts (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_salt TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS aeroam_account_sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES aeroam_accounts(id) ON DELETE CASCADE,
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS aeroam_account_sessions_expiry_idx
+        ON aeroam_account_sessions (expires_at);
+      CREATE TABLE IF NOT EXISTS aeroam_account_data (
+        user_id TEXT PRIMARY KEY REFERENCES aeroam_accounts(id) ON DELETE CASCADE,
+        payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `).catch((error) => {
+      accountSchemaRequest = null;
+      throw error;
+    });
+  }
+  await accountSchemaRequest;
+}
+
+function accountCookieOptions(request, maxAgeSeconds = accountSessionTtlMs / 1000) {
+  const forwardedProto = request.get("x-forwarded-proto")?.split(",")[0].trim();
+  return `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${request.secure || forwardedProto === "https" ? "; Secure" : ""}`;
+}
+
+function getSessionToken(request) {
+  const match = request.get("cookie")?.match(/(?:^|;\s*)aeroam_session=([a-f0-9]{64})(?:;|$)/);
+  return match?.[1] || "";
+}
+
+async function getAccountSession(request) {
+  const token = getSessionToken(request);
+  if (!token || !accountPool) return null;
+  await ensureAccountSchema();
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const { rows } = await accountPool.query(
+    "SELECT account.id, account.email FROM aeroam_account_sessions session JOIN aeroam_accounts account ON account.id = session.user_id WHERE session.token_hash = $1 AND session.expires_at > NOW()",
+    [tokenHash]
+  );
+  return rows[0] || null;
+}
+
+async function createAccountSession(request, response, user) {
+  const token = randomBytes(32).toString("hex");
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  await accountPool.query(
+    "INSERT INTO aeroam_account_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '30 days')",
+    [tokenHash, user.id]
+  );
+  response.setHeader("Set-Cookie", `aeroam_session=${token}; ${accountCookieOptions(request)}`);
+}
+
+function requireAccountDatabase(response) {
+  if (accountPool) return false;
+  apiError(response, 503, "account_storage_unavailable", "Persistent account storage is not configured. Set DATABASE_URL in the deployment environment.");
+  return true;
+}
+
+app.post("/api/account/register", async (request, response) => {
+  if (requireAccountDatabase(response)) return;
+  const email = typeof request.body?.email === "string" ? request.body.email.trim().toLowerCase() : "";
+  const password = typeof request.body?.password === "string" ? request.body.password : "";
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return apiError(response, 400, "invalid_email", "Enter a valid email address.");
+  }
+  if (password.length < 8 || password.length > 128) {
+    return apiError(response, 400, "invalid_password", "Choose a password between 8 and 128 characters.");
+  }
+  try {
+    await ensureAccountSchema();
+    const salt = randomBytes(16).toString("hex");
+    const hash = (await scryptAsync(password, salt, 64)).toString("hex");
+    const id = randomUUID();
+    const { rows } = await accountPool.query(
+      "INSERT INTO aeroam_accounts (id, email, password_salt, password_hash) VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING id, email",
+      [id, email, salt, hash]
+    );
+    if (!rows.length) return apiError(response, 409, "account_exists", "An account with that email already exists. Sign in instead.");
+    await createAccountSession(request, response, rows[0]);
+    await accountPool.query("DELETE FROM aeroam_account_sessions WHERE expires_at < NOW()");
+    return response.status(201).json({ user: rows[0] });
+  } catch (error) {
+    console.error("Account creation failed:", error.message);
+    return apiError(response, 503, "account_storage_unavailable", "Account storage is temporarily unavailable.");
+  }
+});
+
+app.post("/api/account/login", async (request, response) => {
+  if (requireAccountDatabase(response)) return;
+  const email = typeof request.body?.email === "string" ? request.body.email.trim().toLowerCase() : "";
+  const password = typeof request.body?.password === "string" ? request.body.password : "";
+  if (!email || password.length > 128) return apiError(response, 401, "invalid_credentials", "Email or password is incorrect.");
+  try {
+    await ensureAccountSchema();
+    const { rows } = await accountPool.query(
+      "SELECT id, email, password_salt, password_hash FROM aeroam_accounts WHERE email = $1",
+      [email]
+    );
+    const account = rows[0];
+    if (!account) return apiError(response, 401, "invalid_credentials", "Email or password is incorrect.");
+    const candidate = await scryptAsync(password, account.password_salt, 64);
+    const stored = Buffer.from(account.password_hash, "hex");
+    if (stored.length !== candidate.length || !timingSafeEqual(stored, candidate)) {
+      return apiError(response, 401, "invalid_credentials", "Email or password is incorrect.");
+    }
+    await createAccountSession(request, response, account);
+    await accountPool.query("DELETE FROM aeroam_account_sessions WHERE expires_at < NOW()");
+    return response.json({ user: { id: account.id, email: account.email } });
+  } catch (error) {
+    console.error("Account sign-in failed:", error.message);
+    return apiError(response, 503, "account_storage_unavailable", "Account storage is temporarily unavailable.");
+  }
+});
+
+app.get("/api/account/session", async (request, response) => {
+  if (requireAccountDatabase(response)) return;
+  try {
+    const user = await getAccountSession(request);
+    return response.json({ user });
+  } catch (error) {
+    console.error("Account session lookup failed:", error.message);
+    return apiError(response, 503, "account_storage_unavailable", "Account storage is temporarily unavailable.");
+  }
+});
+
+app.post("/api/account/logout", async (request, response) => {
+  try {
+    const token = getSessionToken(request);
+    if (accountPool && token) {
+      await ensureAccountSchema();
+      await accountPool.query("DELETE FROM aeroam_account_sessions WHERE token_hash = $1", [
+        createHash("sha256").update(token).digest("hex")
+      ]);
+    }
+    response.setHeader("Set-Cookie", `aeroam_session=; ${accountCookieOptions(request, 0)}`);
+    return response.json({ success: true });
+  } catch (error) {
+    console.error("Account sign-out failed:", error.message);
+    return apiError(response, 503, "account_storage_unavailable", "Could not end the account session.");
+  }
+});
+
+app.get("/api/account/data", async (request, response) => {
+  if (requireAccountDatabase(response)) return;
+  try {
+    const user = await getAccountSession(request);
+    if (!user) return apiError(response, 401, "unauthenticated", "Sign in to sync your account data.");
+    const { rows } = await accountPool.query("SELECT payload, updated_at FROM aeroam_account_data WHERE user_id = $1", [user.id]);
+    return response.json({ payload: rows[0]?.payload || null, updatedAt: rows[0]?.updated_at || null });
+  } catch (error) {
+    console.error("Account data lookup failed:", error.message);
+    return apiError(response, 503, "account_storage_unavailable", "Account data is temporarily unavailable.");
+  }
+});
+
+app.put("/api/account/data", async (request, response) => {
+  if (requireAccountDatabase(response)) return;
+  const payload = request.body?.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return apiError(response, 400, "invalid_payload", "Provide a valid account data object.");
+  }
+  try {
+    const user = await getAccountSession(request);
+    if (!user) return apiError(response, 401, "unauthenticated", "Sign in to sync your account data.");
+    await accountPool.query(
+      "INSERT INTO aeroam_account_data (user_id, payload) VALUES ($1, $2::jsonb) ON CONFLICT (user_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()",
+      [user.id, JSON.stringify(payload)]
+    );
+    return response.json({ success: true });
+  } catch (error) {
+    console.error("Account data sync failed:", error.message);
+    return apiError(response, 503, "account_storage_unavailable", "Account data could not be saved right now.");
+  }
 });
 
 app.get("/api/airports", async (request, response) => {
@@ -414,51 +613,67 @@ function decodeFeedText(value) {
     .replace(/<[^>]*>/g, " ")
     .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
     .replace(/&quot;/g, "\"").replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (_match, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_match, code) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&nbsp;/gi, " ")
     .replace(/\s+/g, " ").trim();
 }
 
-app.get("/api/incidents", async (_request, response) => {
-  if (Date.now() < incidentCache.expiresAt) {
+app.get("/api/incidents", async (request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  if (request.query.refresh !== "1" && Date.now() < incidentCache.expiresAt) {
     response.setHeader("X-AeroAM-Cache", "HIT");
     return response.json({ incidents: incidentCache.incidents });
   }
   try {
-    const upstream = await fetch("https://avherald.com/", {
-      headers: { Accept: "text/html", "User-Agent": "Mozilla/5.0 AeroAM/1.0" },
-      signal: AbortSignal.timeout(15_000)
-    });
-    if (!upstream.ok) throw new Error(`Aviation Herald returned HTTP ${upstream.status}`);
-    const html = await upstream.text();
-    const incidents = [...html.matchAll(/<a\b[^>]*href=["'](\/h\?article=[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)].map(([, path, markup]) => {
-      const title = decodeFeedText(markup);
-      if (!title || /lawsuit|privacy|contact|about/i.test(title)) return null;
-      const details = title.match(/^(.+?)\s+((?:A|B|C|E|CRJ|ATR|DH|DHC|BAE|F)\w+)\s+(?:at|near|enroute|on)\s+([^,]+),\s*(.*)$/i);
-      const date = title.match(/\b(?:on\s+)?([A-Z][a-z]{2,8}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)\b/)?.[1] || "";
-      const parsedDate = date ? new Date(date.replace(/(\d)(st|nd|rd|th)\b/i, "$1")) : null;
-      if (parsedDate && !/\b\d{4}\b/.test(date)) parsedDate.setFullYear(new Date().getFullYear());
-      if (parsedDate && parsedDate > new Date()) parsedDate.setFullYear(parsedDate.getFullYear() - 1);
-      const normalizedTitle = title.toLowerCase();
-      const severity = /fatal|killed|fatality|death/i.test(normalizedTitle) ? "Critical"
-        : /injur|evacuat|fire|collision|runway excursion|overrun|emergency landing/i.test(normalizedTitle) ? "High"
-          : /incident|emergency|divert|return|damage|bird strike/i.test(normalizedTitle) ? "Moderate" : "Report";
-      return {
-        title,
-        link: `https://avherald.com${path}`,
-        date,
-        occurrenceTime: parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate.getTime() : null,
-        severity,
-        operator: details?.[1] || "",
-        aircraftType: details?.[2] || "",
-        location: details?.[3] || "",
-        summary: details?.[4] || title
-      };
-    }).filter((incident) => incident?.title && incident.link).slice(0, 20);
-    if (!incidents.length) throw new Error("Aviation Herald page contained no incident entries");
+    if (!incidentRequest) {
+      incidentRequest = (async () => {
+        const upstream = await fetch("https://avherald.com/h?list=&opt=0", {
+          headers: { Accept: "text/html", "User-Agent": "Mozilla/5.0 AeroAM/1.0" },
+          signal: AbortSignal.timeout(15_000)
+        });
+        if (!upstream.ok) throw new Error(`Aviation Herald returned HTTP ${upstream.status}`);
+        const html = await upstream.text();
+        const incidentLinks = new Map([...html.matchAll(/<a\b[^>]*href=["'](\/h\?article=[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
+          .map(([, path, markup]) => [path.split("&")[0], { path: path.split("&")[0], title: decodeFeedText(markup) }])
+          .filter(([, incident]) => incident.title && /\b(?:at|near|enroute|on)\b.*\b(?:19|20)\d{2}\b/i.test(incident.title)));
+        const incidents = [...incidentLinks.values()].map(({ path, title }) => {
+          const details = title.match(/^(.+?)\s+((?:A|B|C|E|CRJ|ATR|DH|DHC|BAE|F)\w+)\s+(?:at|near|enroute|on)\s+([^,]+),\s*(.*)$/i);
+          const date = title.match(/\b(?:on\s+)?([A-Z][a-z]{2,8}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)\b/)?.[1] || "";
+          const parsedDate = date ? new Date(date.replace(/(\d)(st|nd|rd|th)\b/i, "$1")) : null;
+          if (parsedDate && !/\b\d{4}\b/.test(date)) parsedDate.setFullYear(new Date().getFullYear());
+          if (parsedDate && parsedDate > new Date()) parsedDate.setFullYear(parsedDate.getFullYear() - 1);
+          const normalizedTitle = title.toLowerCase();
+          const severity = /fatal|killed|fatality|death/i.test(normalizedTitle) ? "Critical"
+            : /injur|evacuat|fire|collision|runway excursion|overrun|emergency landing/i.test(normalizedTitle) ? "High"
+              : /incident|emergency|divert|return|damage|bird strike/i.test(normalizedTitle) ? "Moderate" : "Report";
+          return {
+            title,
+            link: `https://avherald.com${path}`,
+            date,
+            occurrenceTime: parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate.getTime() : null,
+            severity,
+            operator: details?.[1] || "",
+            aircraftType: details?.[2] || "",
+            location: details?.[3] || "",
+            summary: details?.[4] || title
+          };
+        }).filter((incident) => incident.occurrenceTime).sort((a, b) => b.occurrenceTime - a.occurrenceTime).slice(0, 20);
+        if (!incidents.length) throw new Error("Aviation Herald incident listing contained no dated reports");
+        return incidents;
+      })().finally(() => {
+        incidentRequest = null;
+      });
+    }
+    const incidents = await incidentRequest;
     incidentCache.incidents = incidents;
-    incidentCache.expiresAt = Date.now() + 900_000;
+    incidentCache.expiresAt = Date.now() + 120_000;
     return response.json({ incidents });
   } catch (error) {
     console.error("Aviation incident feed lookup failed:", error.message);
+    if (incidentCache.incidents.length) {
+      response.setHeader("X-AeroAM-Cache", "STALE");
+      return response.json({ incidents: incidentCache.incidents, stale: true });
+    }
     return apiError(response, 502, "incidents_unavailable", "The external aviation incident feed is temporarily unavailable.");
   }
 });

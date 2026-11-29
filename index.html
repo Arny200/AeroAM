@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#10141b">
   <title>AeroAM — Aviation, in view</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -11,8 +11,7 @@
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="styles.css">
   <script defer src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script defer src="app.js?v=8"></script>
+  <script defer src="app.js?v=9"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -115,13 +114,14 @@
       </section>
 
       <section class="page-view" id="about-page">
-        <article class="about-card info-card"><div class="about-mark"><svg viewBox="0 0 42 42" aria-hidden="true"><path d="M20.99 2.4c1.36 0 2.16 1.2 2.39 3.08l1.92 13.42 11.15 7.24c1.13.73.79 2.36-.58 2.31l-10.02-.42-3.13 9.35c-.53 1.56-2.01 1.56-2.54 0l-3.13-9.35-10.02.42c-1.37.05-1.71-1.58-.58-2.31l11.15-7.24 1.92-13.42c.23-1.88 1.03-3.08 2.39-3.08Z"/></svg><span>AM</span></div><span class="eyebrow">ABOUT AEROAM</span><h2>A little closer to the sky.</h2><p>AeroAM is a live aviation dashboard for exploring aircraft, airports and the world above you. It brings real-time flight activity and local conditions into a calm display designed for both discovery and standby.</p><div class="about-credits"><span>Vibe coded by Arnold Mathew</span><span>Built in VS Code</span><span>Uses GitHub and Render</span></div></article>
+        <article class="about-card info-card"><div class="about-mark"><svg viewBox="0 0 42 42" aria-hidden="true"><path d="M20.99 2.4c1.36 0 2.16 1.2 2.39 3.08l1.92 13.42 11.15 7.24c1.13.73.79 2.36-.58 2.31l-10.02-.42-3.13 9.35c-.53 1.56-2.01 1.56-2.54 0l-3.13-9.35-10.02.42c-1.37.05-1.71-1.58-.58-2.31l11.15-7.24 1.92-13.42c.23-1.88 1.03-3.08 2.39-3.08Z"/></svg><span>AM</span></div><span class="eyebrow">ABOUT AEROAM</span><h2>A little closer to the sky.</h2><p>AeroAM is a live aviation dashboard for exploring aircraft, airports and the world above you. It brings real-time flight activity and local conditions into a calm display designed for both discovery and standby.</p><div class="about-credits"><span>Created by Arnold Mathew</span><span>Built in VS Code</span><span>Uses GitHub and Render</span></div></article>
+        <a class="promo-card" href="https://amvelo.onrender.com/" target="_blank" rel="noopener noreferrer"><span class="eyebrow">FROM ARNOLD MATHEW</span><strong>Discover AMVELO</strong><span>Explore another project ↗</span></a>
       </section>
     </main>
   </div>
 
   <aside class="detail-panel" id="detail-panel" aria-label="Aircraft details" aria-hidden="true"><div class="panel-top"><div><div class="eyebrow" id="detail-kicker">AIRCRAFT DETAIL</div><h2 id="detail-title">Aircraft</h2></div><div class="detail-actions"><button class="toolbar-button" id="detail-share" type="button" aria-label="Share this flight">↗ Share</button><button class="icon-button panel-close" id="detail-close" aria-label="Close details">×</button></div></div><div id="detail-content"></div></aside>
-  <div class="panel-scrim hidden" id="panel-scrim"></div>
+  <div class="panel-scrim" id="panel-scrim"></div>
 
   <section class="settings-drawer" id="settings-drawer" aria-label="Dashboard settings" aria-hidden="true"><div class="panel-top"><div><div class="eyebrow">MAKE IT YOURS</div><h2>Settings</h2></div><button class="icon-button" id="settings-close" aria-label="Close settings">×</button></div>
     <div class="settings-section"><div class="settings-heading">DISPLAY</div><label class="setting-row"><span><strong>Standby mode</strong><small>Show the full-screen clock overlay</small></span><input type="checkbox" id="setting-standby"></label><label class="setting-row"><span><strong>Weather</strong><small>Show local conditions</small></span><input type="checkbox" id="setting-weather" checked></label><label class="setting-row"><span><strong>Aircraft callsigns</strong><small>Show labels on the map, including standby</small></span><input type="checkbox" id="setting-labels" checked></label><label class="setting-row"><span><strong>Airport markers</strong><small>Show nearby airports on the map</small></span><input type="checkbox" id="setting-airports" checked></label><label class="setting-row"><span><strong>Route trail</strong><small>Draw the selected aircraft's locally collected track</small></span><input type="checkbox" id="setting-route-trail"></label><label class="setting-row"><span><strong>Follow aircraft in standby</strong><small>Keep a selected aircraft in view</small></span><input type="checkbox" id="setting-track-aircraft"></label><label class="setting-row"><span><strong>Radio section</strong><small>Show radio selection and controls</small></span><input type="checkbox" id="setting-radio" checked></label><label class="setting-row"><span><strong>Now Playing pill</strong><small>Show active radio or Spotify in the clock area</small></span><input type="checkbox" id="setting-now-playing" checked></label><label class="setting-row"><span><strong>Focus Flight Mode</strong><small>Animate a simulated route during work sessions</small></span><input type="checkbox" id="setting-focus-flight"></label></div>
@@ -129,8 +129,8 @@
     <div class="settings-section"><div class="settings-heading">DEFAULT LOCATION</div><label class="default-location"><span>Location name or coordinates</span><div><input id="setting-location" value="Cork, Ireland"><button id="save-location" class="primary-button">Set</button></div></label></div>
     <div class="settings-foot">Preferences are saved on this device.</div>
   </section>
-  <div class="settings-scrim hidden" id="settings-scrim"></div>
-  <section class="account-panel" id="account-panel" aria-label="AeroAM account" aria-hidden="true"><div class="panel-top"><div><div class="eyebrow">YOUR AEROAM</div><h2>Account</h2></div><button class="icon-button" id="account-close" aria-label="Close account">×</button></div><div class="account-content"><div id="account-status" class="account-status" aria-live="polite">Checking account configuration…</div><button class="primary-button" id="account-sign-in" type="button">Continue with Google</button><div class="account-email-auth"><label>Email<input id="account-email" type="email" autocomplete="email" required></label><label>Password<input id="account-password" type="password" autocomplete="current-password" minlength="8" required></label><div><button class="toolbar-button" id="account-email-sign-in" type="button">Sign in with email</button><button class="toolbar-button" id="account-email-sign-up" type="button">Create account</button></div></div><button class="toolbar-button hidden" id="account-sign-out" type="button">Sign out</button><label class="default-location account-save-location"><span>Save current location to this account</span><button class="toolbar-button" id="account-save-location" type="button">Save location</button></label><div id="account-saved-locations" class="account-saved-locations"></div><p class="account-note">Flight log, saved locations and preferences sync privately to your account when signed in.</p></div></section>
-  <div class="account-scrim hidden" id="account-scrim"></div>
+  <div class="settings-scrim" id="settings-scrim"></div>
+  <section class="account-panel" id="account-panel" aria-label="AeroAM account" aria-hidden="true"><div class="panel-top"><div><div class="eyebrow">YOUR AEROAM</div><h2>Account</h2></div><button class="icon-button" id="account-close" aria-label="Close account">×</button></div><div class="account-content"><div id="account-status" class="account-status" aria-live="polite">Checking persistent account availability…</div><div class="account-email-auth"><label>Email<input id="account-email" type="email" autocomplete="email" required></label><label>Password<input id="account-password" type="password" autocomplete="current-password" minlength="8" required></label><div><button class="toolbar-button" id="account-email-sign-in" type="button">Sign in</button><button class="primary-button" id="account-email-sign-up" type="button">Create account</button></div></div><button class="toolbar-button hidden" id="account-sign-out" type="button">Sign out</button><label class="default-location account-save-location"><span>Save current location to this account</span><button class="toolbar-button" id="account-save-location" type="button">Save location</button></label><div id="account-saved-locations" class="account-saved-locations"></div><p class="account-note">Flight log, saved locations and preferences sync privately to your persistent account.</p></div></section>
+  <div class="account-scrim" id="account-scrim"></div>
 </body>
 </html>
