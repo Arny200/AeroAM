@@ -18,8 +18,14 @@ const staleTtlMs = 120_000;
 const fallbackCacheTtlMs = 30_000;
 let openSkyRetryAt = 0;
 let openSkyFailureDelayMs = 15_000;
-let fallbackRetryAt = 0;
-let fallbackFailureDelayMs = 30_000;
+const fallbackProviders = [
+  { name: "adsb.lol", url: "https://api.adsb.lol/v2", aircraftKey: "ac" },
+  { name: "adsb.fi", url: "https://opendata.adsb.fi/api/v2", aircraftKey: "aircraft" }
+];
+const fallbackProviderState = new Map(fallbackProviders.map(({ name }) => [name, {
+  retryAt: 0,
+  failureDelayMs: 30_000
+}]));
 const fallbackMaxRetryMs = 60_000;
 const accountSessionTtlMs = 30 * 24 * 60 * 60 * 1000;
 const accountPool = process.env.DATABASE_URL ? new Pool({
@@ -684,7 +690,10 @@ function apiError(response, status, code, message, retryAfterSeconds) {
 }
 
 function getFallbackRetryAfterSeconds() {
-  const remainingMs = fallbackRetryAt - Date.now();
+  const retryTimes = Array.from(fallbackProviderState.values(), (state) => state.retryAt).filter((time) => time > Date.now());
+  if (!retryTimes.length) return 5;
+  const retryAt = Math.min(...retryTimes);
+  const remainingMs = retryAt - Date.now();
   return Math.max(5, Math.min(60, Math.ceil(remainingMs > 0 ? remainingMs / 1000 : 30)));
 }
 
@@ -745,53 +754,83 @@ async function requestFallbackAircraft(bounds) {
   if (cached && Date.now() - cached.fetchedAt < fallbackCacheTtlMs) {
     return { ...cached.data, cached: true };
   }
-  if (Date.now() < fallbackRetryAt) {
-    const error = new Error("ADS-B.lol retry backoff is active");
-    error.code = "provider_backoff";
-    throw error;
-  }
   const coalesced = fallbackInFlight.has(params);
   if (!coalesced) {
-    const url = `https://api.adsb.lol/v2/lat/${centerLat.toFixed(3)}/lon/${centerLon.toFixed(3)}/dist/${radiusNm}`;
     fallbackInFlight.set(params, (async () => {
-      const upstream = await fetch(url, {
-        headers: { Accept: "application/json", "User-Agent": "AeroAM/1.0" },
-        signal: AbortSignal.timeout(15_000)
-      });
-      if (!upstream.ok) throw new Error(`ADS-B.lol returned HTTP ${upstream.status}`);
-      const payload = await upstream.json();
-      if (!Array.isArray(payload.ac)) throw new Error("ADS-B.lol returned an invalid aircraft payload");
-      const now = Math.floor(Date.now() / 1000);
-      const states = payload.ac.filter((aircraft) =>
-        aircraft.hex && Number.isFinite(aircraft.lat) && Number.isFinite(aircraft.lon) &&
-        isWithinBounds(aircraft.lat, aircraft.lon, bounds)
-      ).map((aircraft) => [
-        aircraft.hex, aircraft.flight || "", aircraft.cou || "", now,
-        now - Math.max(0, Number(aircraft.seen_pos) || 0), aircraft.lon, aircraft.lat,
-        Number.isFinite(aircraft.alt_baro) ? aircraft.alt_baro * 0.3048 : null,
-        aircraft.alt_baro === "ground", Number.isFinite(aircraft.gs) ? aircraft.gs * 0.514444 : null,
-        Number.isFinite(aircraft.track) ? aircraft.track : null,
-        Number.isFinite(aircraft.baro_rate) ? aircraft.baro_rate * 0.00508 : null,
-        null, Number.isFinite(aircraft.alt_geom) ? aircraft.alt_geom * 0.3048 : null,
-        aircraft.squawk || null, false, 0, null
-      ]);
-      const data = { time: Number.isFinite(payload.now) ? Math.floor(payload.now) : now, states, source: "adsb.lol", stale: false };
-      fallbackCache.set(params, { data, fetchedAt: Date.now() });
-      while (fallbackCache.size > 200) fallbackCache.delete(fallbackCache.keys().next().value);
-      return data;
+      const failures = [];
+      let emptyResult = null;
+      let attempted = false;
+      for (const provider of fallbackProviders) {
+        const state = fallbackProviderState.get(provider.name);
+        if (Date.now() < state.retryAt) continue;
+        attempted = true;
+        const url = `${provider.url}/lat/${centerLat.toFixed(3)}/lon/${centerLon.toFixed(3)}/dist/${radiusNm}`;
+        try {
+          const upstream = await fetch(url, {
+            headers: { Accept: "application/json", "User-Agent": "AeroAM/1.0" },
+            signal: AbortSignal.timeout(8_000)
+          });
+          if (!upstream.ok) {
+            const error = new Error(`${provider.name} returned HTTP ${upstream.status}`);
+            error.status = upstream.status;
+            if (upstream.status === 429) error.retryAfterSeconds = getRetryAfter(upstream);
+            throw error;
+          }
+          const payload = await upstream.json();
+          const aircraftList = payload[provider.aircraftKey];
+          if (!Array.isArray(aircraftList)) throw new Error(`${provider.name} returned an invalid aircraft payload`);
+          const now = Math.floor(Date.now() / 1000);
+          const states = aircraftList.filter((aircraft) =>
+            aircraft.hex && Number.isFinite(aircraft.lat) && Number.isFinite(aircraft.lon) &&
+            isWithinBounds(aircraft.lat, aircraft.lon, bounds)
+          ).map((aircraft) => [
+            aircraft.hex, aircraft.flight || "", aircraft.cou || "", now,
+            now - Math.max(0, Number(aircraft.seen_pos) || 0), aircraft.lon, aircraft.lat,
+            Number.isFinite(aircraft.alt_baro) ? aircraft.alt_baro * 0.3048 : null,
+            aircraft.alt_baro === "ground", Number.isFinite(aircraft.gs) ? aircraft.gs * 0.514444 : null,
+            Number.isFinite(aircraft.track) ? aircraft.track : null,
+            Number.isFinite(aircraft.baro_rate) ? aircraft.baro_rate * 0.00508 : null,
+            null, Number.isFinite(aircraft.alt_geom) ? aircraft.alt_geom * 0.3048 : null,
+            aircraft.squawk || null, false, 0, null
+          ]);
+          const data = { time: Number.isFinite(payload.now) ? Math.floor(payload.now) : now, states, source: provider.name, stale: false };
+          state.retryAt = 0;
+          state.failureDelayMs = 30_000;
+          if (!states.length) {
+            emptyResult = emptyResult || data;
+            continue;
+          }
+          fallbackCache.set(params, { data, fetchedAt: Date.now() });
+          while (fallbackCache.size > 200) fallbackCache.delete(fallbackCache.keys().next().value);
+          return data;
+        } catch (error) {
+          const retryDelay = error.status === 429
+            ? error.retryAfterSeconds * 1000
+            : error.status === 401 || error.status === 403
+              ? 300_000
+              : state.failureDelayMs;
+          state.retryAt = Date.now() + retryDelay;
+          state.failureDelayMs = Math.min(state.failureDelayMs * 2, fallbackMaxRetryMs);
+          failures.push(error.message);
+          console.error("ADS-B provider request failed:", error.message);
+        }
+      }
+      if (!attempted) {
+        const error = new Error("All ADS-B providers are in retry backoff");
+        error.code = "provider_backoff";
+        throw error;
+      }
+      if (emptyResult) {
+        fallbackCache.set(params, { data: emptyResult, fetchedAt: Date.now() });
+        while (fallbackCache.size > 200) fallbackCache.delete(fallbackCache.keys().next().value);
+        return emptyResult;
+      }
+      throw new Error(`All ADS-B providers failed: ${failures.join("; ")}`);
     })());
   }
   try {
     const data = await fallbackInFlight.get(params);
-    fallbackRetryAt = 0;
-    fallbackFailureDelayMs = 30_000;
     return { ...data, cached: coalesced };
-  } catch (error) {
-    if (Date.now() >= fallbackRetryAt) {
-      fallbackRetryAt = Date.now() + fallbackFailureDelayMs;
-      fallbackFailureDelayMs = Math.min(fallbackFailureDelayMs * 2, fallbackMaxRetryMs);
-    }
-    throw error;
   } finally {
     fallbackInFlight.delete(params);
   }
@@ -800,7 +839,7 @@ async function requestFallbackAircraft(bounds) {
 async function respondWithFallback(bounds, response) {
   try {
     const data = await requestFallbackAircraft(bounds);
-    response.setHeader("X-AeroAM-Source", "adsb.lol");
+    response.setHeader("X-AeroAM-Source", data.source);
     response.setHeader("Cache-Control", "public, max-age=10");
     return response.json(data);
   } catch (error) {
@@ -817,7 +856,7 @@ async function respondWithFallback(bounds, response) {
       bounds.lamin.toFixed(3), bounds.lomin.toFixed(3), bounds.lamax.toFixed(3), bounds.lomax.toFixed(3)].join(",");
     const cached = fallbackCache.get(params);
     if (cached && Date.now() - cached.fetchedAt < staleTtlMs) {
-      response.setHeader("X-AeroAM-Source", "adsb.lol");
+      response.setHeader("X-AeroAM-Source", cached.data.source);
       response.setHeader("X-AeroAM-Cache", "STALE");
       return response.json({ ...cached.data, cached: true, stale: true });
     }

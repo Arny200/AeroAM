@@ -637,7 +637,10 @@
       renderAircraft();
       if ($("traffic-page").classList.contains("active")) enrichTrafficAircraft();
       const showingCached = responses.some((data) => data.stale);
-      const sourceLabel = responses.some((data) => data.source === "adsb.lol") ? " · ADS-B.lol backup" : "";
+      const backupSources = [...new Set(responses.map((data) => data.source).filter((source) => source && source !== "opensky"))];
+      const sourceLabel = backupSources.length
+        ? ` · ${backupSources.map((source) => source === "adsb.lol" ? "ADS-B.lol" : source === "adsb.fi" ? "ADS-B.fi" : source).join(" / ")} backup`
+        : "";
       $("aircraft-count").textContent = `${aircraft.length.toLocaleString()} aircraft in view${sourceLabel}${showingCached ? " · cached" : ""}`;
       $("board-count").textContent = aircraft.length.toLocaleString();
       renderStatistics();
