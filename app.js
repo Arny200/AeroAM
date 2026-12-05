@@ -86,6 +86,8 @@
   let accountDataVersion = 0;
   let appReady = false;
   let accountSyncTimer;
+  let lastAnalyticsPage = "";
+  let adminPassword = "";
   let sharedFlightHandled = false;
   const sharedFlightQuery = new URLSearchParams(location.search);
   const sharedFlightIcao = sharedFlightQuery.get("flight")?.trim().toUpperCase() || "";
@@ -443,6 +445,94 @@
       authForm.classList.remove("hidden");
     }
   }
+  async function syncAdminAccess() {
+    const adminButton = $("menu-admin");
+    if (!accountAvailable || !accountUser) {
+      adminPassword = "";
+      adminButton.classList.add("hidden");
+      if ($("admin-page").classList.contains("active")) setPage("map-page");
+      return;
+    }
+    try {
+      const response = await fetch("/api/admin/access", { cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || `Admin access returned HTTP ${response.status}`);
+      adminButton.classList.toggle("hidden", result.allowed !== true);
+      if (result.allowed !== true && $("admin-page").classList.contains("active")) setPage("map-page");
+    } catch (error) {
+      adminButton.classList.add("hidden");
+      console.error("Could not verify owner admin access.", error);
+    }
+  }
+  async function loadAdminAnalytics() {
+    const status = $("admin-analytics-status");
+    const authForm = $("owner-admin-auth");
+    const content = $("admin-analytics-content");
+    if (!adminPassword) {
+      authForm.classList.remove("hidden");
+      content.classList.add("hidden");
+      status.textContent = "Sign in with the owner account and enter the admin password to view analytics.";
+      return;
+    }
+    status.textContent = "Loading analytics…";
+    try {
+      const response = await fetch("/api/admin/analytics", {
+        cache: "no-store",
+        headers: { "X-Admin-Password": adminPassword }
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        if (response.status === 403) adminPassword = "";
+        throw new Error(response.status === 403
+          ? "Admin password is incorrect or this account is not the configured owner."
+          : data.error?.message || `Analytics returned HTTP ${response.status}`);
+      }
+      authForm.classList.add("hidden");
+      content.classList.remove("hidden");
+      $("admin-total-visits").textContent = Number(data.totals.total_visits).toLocaleString();
+      $("admin-unique-visitors").textContent = Number(data.totals.unique_visitors).toLocaleString();
+      $("admin-page-views").textContent = Number(data.totals.page_views).toLocaleString();
+      const periodLabels = { today: "Today", week: "Last 7 days", month: "Last 30 days" };
+      $("admin-periods").replaceChildren(...data.periods.map((period) => {
+        const card = el("article", "admin-period-card");
+        card.append(el("span", "", periodLabels[period.period] || period.period));
+        card.append(el("strong", "", `${Number(period.visits).toLocaleString()} visits`));
+        card.append(el("small", "", `${Number(period.unique_visitors).toLocaleString()} unique · ${Number(period.page_views).toLocaleString()} views`));
+        return card;
+      }));
+      const peak = Math.max(1, ...data.trend.map((day) => Number(day.page_views)));
+      const chart = $("admin-traffic-chart");
+      chart.replaceChildren(...data.trend.map((day, index) => {
+        const bar = el("div", "admin-traffic-column");
+        bar.title = `${day.day}: ${Number(day.page_views).toLocaleString()} views`;
+        const fill = el("span", "admin-traffic-bar");
+        fill.style.height = `${Math.max(2, Number(day.page_views) / peak * 100)}%`;
+        bar.append(fill);
+        if (index % 5 === 0 || index === data.trend.length - 1) {
+          bar.append(el("small", "", new Date(`${day.day}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })));
+        }
+        return bar;
+      }));
+      $("admin-popular-pages").replaceChildren(...data.pages.map((page, index) => {
+        const row = el("div", "admin-page-row");
+        row.append(el("span", "admin-page-rank", String(index + 1).padStart(2, "0")));
+        row.append(el("code", "", page.path));
+        row.append(el("strong", "", Number(page.page_views).toLocaleString()));
+        return row;
+      }));
+      $("admin-recent-visitors").replaceChildren(...data.recent.map((visitor) => {
+        const row = el("div", "admin-visitor-row");
+        row.append(el("code", "", `Visitor ${visitor.visitor_id}`));
+        row.append(el("span", "", `${Number(visitor.total_visits).toLocaleString()} visits · ${Number(visitor.page_views).toLocaleString()} views`));
+        row.append(el("span", "admin-visitor-last", `${visitor.last_path} · ${new Date(visitor.last_seen).toLocaleString()}`));
+        return row;
+      }));
+      status.textContent = "Visitor IDs are anonymous and derived from a first-party browser cookie; IP addresses are not stored.";
+    } catch (error) {
+      console.error("Could not load owner analytics.", error);
+      status.textContent = error.message || "Analytics could not be loaded.";
+    }
+  }
   async function initializeAccount() {
     try {
       const configResponse = await fetch("/api/account/config", { cache: "no-store" });
@@ -458,6 +548,7 @@
       if (!response.ok) throw new Error(data.error?.message || `Account session returned HTTP ${response.status}`);
       accountUser = data.user;
       updateAccountStatus();
+      await syncAdminAccess();
       if (accountUser) await loadAccountData();
     } catch (error) {
       console.error("Could not initialize AeroAM account sign-in.", error);
@@ -481,6 +572,7 @@
       }
       accountUser = result.user;
       updateAccountStatus();
+      await syncAdminAccess();
       await loadAccountData();
     } catch (error) {
       console.error(createAccount ? "Email account creation failed." : "Email sign-in failed.", error);
@@ -497,6 +589,7 @@
       accountUser = null;
       $("account-password").value = "";
       updateAccountStatus();
+      await syncAdminAccess();
     } catch (error) {
       console.error("AeroAM sign-out failed.", error);
       showMessage("Could not sign out. Please try again.");
@@ -2582,22 +2675,27 @@
     }
   }
   async function toggleMapFullscreen() {
-    try {
-      const mapCard = $("map-card");
-      const cssFullscreen = document.body.classList.contains("fullscreen-map-mode");
-      if (document.fullscreenElement === mapCard) {
-        await document.exitFullscreen();
-      } else if (cssFullscreen) {
-        document.body.classList.remove("fullscreen-map-mode");
-      } else if (mapCard.requestFullscreen) {
-        await mapCard.requestFullscreen();
-      } else {
-        document.body.classList.add("fullscreen-map-mode");
-      }
+    const mapCard = $("map-card");
+    const cssFullscreen = document.body.classList.contains("fullscreen-map-mode");
+    const useCssFullscreen = (enabled) => {
+      document.body.classList.toggle("fullscreen-map-mode", enabled);
       requestAnimationFrame(() => map?.resize());
-    } catch (error) {
-      console.error("Map fullscreen mode could not start.", error);
-      showMessage("Map fullscreen is unavailable in this browser.");
+    };
+    if (document.fullscreenElement === mapCard) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        useCssFullscreen(true);
+      }
+      return;
+    }
+    if (cssFullscreen) return useCssFullscreen(false);
+    if (!document.fullscreenEnabled || typeof mapCard.requestFullscreen !== "function") return useCssFullscreen(true);
+    try {
+      await mapCard.requestFullscreen();
+      requestAnimationFrame(() => map?.resize());
+    } catch {
+      useCssFullscreen(true);
     }
   }
   async function toggleWebsiteFullscreen() {
@@ -2901,6 +2999,7 @@
   function renderColumnMenu() {
     const menu = $("column-menu");
     menu.replaceChildren();
+    menu.append(el("div", "column-menu-heading", "VISIBLE COLUMNS"));
     for (const key of columnOrder) {
       const definition = columnDefinitions.find((column) => column.key === key);
       const row = el("label", "column-option");
@@ -2975,10 +3074,22 @@
       "games-page": ["AIRPORT KNOWLEDGE", "Airport quiz"],
       "incidents-page": ["EXTERNAL AVIATION NEWS", "Incident feed"],
       "statistics-page": ["CURRENT MAP VIEW", "Live statistics"],
+      "admin-page": ["PRIVATE · OWNER ONLY", "Website analytics"],
       "about-page": ["AEROAM", "About"]
     };
     $("page-eyebrow").textContent = labels[pageId][0];
     $("page-title").textContent = labels[pageId][1];
+    if (pageId !== lastAnalyticsPage) {
+      lastAnalyticsPage = pageId;
+      if (pageId !== "admin-page") {
+        fetch("/api/analytics/page-view", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: `/${pageId}` }),
+          keepalive: true
+        }).catch((error) => console.error("Page-view analytics request failed.", error));
+      }
+    }
     setAnimatedMenu($("workspace-menu"), false);
     $("workspace-button").setAttribute("aria-expanded", "false");
     setStandby(false);
@@ -2989,6 +3100,7 @@
     if (pageId === "library-page") renderAircraftLibrary();
     if (pageId === "log-page") { renderFlightLog(); renderRecentlyTracked(); }
     if (pageId === "tools-page") updateReplayChoices();
+    if (pageId === "admin-page") loadAdminAnalytics();
   }
   function applyStartupPage() {
     const startupPage = settings.startupPage;
@@ -3018,6 +3130,13 @@
   $("zoom-in").addEventListener("click", () => map?.zoomIn());
   $("zoom-out").addEventListener("click", () => map?.zoomOut());
   $("fullscreen-button").addEventListener("click", toggleMapFullscreen);
+  $("admin-analytics-refresh").addEventListener("click", loadAdminAnalytics);
+  $("owner-admin-auth").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!$("owner-admin-password").reportValidity()) return;
+    adminPassword = $("owner-admin-password").value;
+    loadAdminAnalytics();
+  });
   $("aero-logo").addEventListener("dblclick", (event) => { event.preventDefault(); toggleWebsiteFullscreen(); });
   $("trail-button").addEventListener("click", () => {
     settings.routeTrail = !settings.routeTrail;

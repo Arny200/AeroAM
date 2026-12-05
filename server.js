@@ -54,6 +54,7 @@ let openSkyToken;
 let tokenRequest;
 let accountSchemaRequest;
 let incidentRequest;
+let analyticsSchemaRequest;
 
 app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
@@ -250,6 +251,192 @@ app.put("/api/account/data", async (request, response) => {
   } catch (error) {
     console.error("Account data sync failed:", error.message);
     return apiError(response, 503, "account_storage_unavailable", "Account data could not be saved right now.");
+  }
+});
+
+async function ensureAnalyticsSchema() {
+  if (!accountPool) throw new Error("Analytics database is not configured");
+  if (!analyticsSchemaRequest) {
+    analyticsSchemaRequest = accountPool.query(`
+      CREATE TABLE IF NOT EXISTS aeroam_analytics_visitors (
+        visitor_hash TEXT PRIMARY KEY,
+        first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        total_visits BIGINT NOT NULL DEFAULT 1,
+        page_views BIGINT NOT NULL DEFAULT 0,
+        last_path TEXT NOT NULL DEFAULT '/'
+      );
+      CREATE INDEX IF NOT EXISTS aeroam_analytics_visitors_recent_idx
+        ON aeroam_analytics_visitors (last_seen DESC);
+      CREATE TABLE IF NOT EXISTS aeroam_analytics_daily (
+        day DATE NOT NULL,
+        path TEXT NOT NULL,
+        visits BIGINT NOT NULL DEFAULT 0,
+        page_views BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, path)
+      );
+      CREATE TABLE IF NOT EXISTS aeroam_analytics_daily_visitors (
+        day DATE NOT NULL,
+        visitor_hash TEXT NOT NULL REFERENCES aeroam_analytics_visitors(visitor_hash) ON DELETE CASCADE,
+        PRIMARY KEY (day, visitor_hash)
+      );
+    `).catch((error) => {
+      analyticsSchemaRequest = null;
+      throw error;
+    });
+  }
+  await analyticsSchemaRequest;
+}
+
+function getAnalyticsVisitorToken(request, response) {
+  const match = request.get("cookie")?.match(/(?:^|;\s*)aeroam_visitor=([a-f0-9]{64})(?:;|$)/);
+  if (match) return match[1];
+  const token = randomBytes(32).toString("hex");
+  const forwardedProto = request.get("x-forwarded-proto")?.split(",")[0].trim();
+  const secure = request.secure || forwardedProto === "https" ? "; Secure" : "";
+  response.append("Set-Cookie", `aeroam_visitor=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secure}`);
+  return token;
+}
+
+app.post("/api/analytics/page-view", async (request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  if (!accountPool) return response.json({ tracked: false });
+  const path = typeof request.body?.path === "string" && /^\/[a-z0-9/-]{1,60}$/i.test(request.body.path)
+    ? request.body.path
+    : "/";
+  if (path === "/admin-page") return response.json({ tracked: false });
+  const visitorHash = createHash("sha256").update(getAnalyticsVisitorToken(request, response)).digest("hex");
+  let client;
+  try {
+    await ensureAnalyticsSchema();
+    client = await accountPool.connect();
+    await client.query("BEGIN");
+    const inserted = await client.query(
+      "INSERT INTO aeroam_analytics_visitors (visitor_hash, last_path) VALUES ($1, $2) ON CONFLICT (visitor_hash) DO NOTHING RETURNING visitor_hash",
+      [visitorHash, path]
+    );
+    const newVisitor = inserted.rowCount > 0;
+    let newVisit = newVisitor;
+    if (!newVisit) {
+      const visitorResult = await client.query(
+        "SELECT last_seen < NOW() - INTERVAL '30 minutes' AS new_visit FROM aeroam_analytics_visitors WHERE visitor_hash = $1 FOR UPDATE",
+        [visitorHash]
+      );
+      newVisit = visitorResult.rows[0].new_visit;
+    }
+    await client.query(
+      "UPDATE aeroam_analytics_visitors SET last_seen = NOW(), total_visits = total_visits + $2, page_views = page_views + 1, last_path = $3 WHERE visitor_hash = $1",
+      [visitorHash, newVisit && !newVisitor ? 1 : 0, path]
+    );
+    await client.query(
+      "INSERT INTO aeroam_analytics_daily (day, path, visits, page_views) VALUES (CURRENT_DATE, $1, $2, 1) ON CONFLICT (day, path) DO UPDATE SET visits = aeroam_analytics_daily.visits + EXCLUDED.visits, page_views = aeroam_analytics_daily.page_views + 1",
+      [path, newVisit ? 1 : 0]
+    );
+    await client.query(
+      "INSERT INTO aeroam_analytics_daily_visitors (day, visitor_hash) VALUES (CURRENT_DATE, $1) ON CONFLICT DO NOTHING",
+      [visitorHash]
+    );
+    await client.query("COMMIT");
+    return response.json({ tracked: true });
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Page-view analytics transaction could not be rolled back:", rollbackError.message);
+      }
+    }
+    console.error("Page-view analytics could not be saved:", error.message);
+    return apiError(response, 503, "analytics_unavailable", "Analytics storage is temporarily unavailable.");
+  } finally {
+    client?.release();
+  }
+});
+
+async function getOwnerAdmin(request, requireAdminPassword = false) {
+  const ownerEmail = String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  if (!ownerEmail || !accountPool) return null;
+  const user = await getAccountSession(request);
+  if (!user || user.email.toLowerCase() !== ownerEmail) return null;
+  if (requireAdminPassword) {
+    const expected = Buffer.from(process.env.ADMIN_PASSWORD || "");
+    const provided = Buffer.from(request.get("x-admin-password") || "");
+    if (expected.length < 32 || expected.length !== provided.length || !timingSafeEqual(expected, provided)) return null;
+  }
+  return user;
+}
+
+app.get("/api/admin/access", async (request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !accountPool) return response.json({ allowed: false });
+  try {
+    return response.json({ allowed: Boolean(await getOwnerAdmin(request)) });
+  } catch (error) {
+    console.error("Owner admin authorization failed:", error.message);
+    return apiError(response, 503, "admin_unavailable", "Admin access is temporarily unavailable.");
+  }
+});
+
+app.get("/api/admin/analytics", async (request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !accountPool) {
+    return apiError(response, 503, "admin_not_configured", "Set ADMIN_EMAIL, ADMIN_PASSWORD, and DATABASE_URL to enable owner analytics.");
+  }
+  try {
+    if (!await getOwnerAdmin(request, true)) return apiError(response, 403, "admin_forbidden", "Owner admin access is required.");
+    await ensureAnalyticsSchema();
+    const [totals, periods, pages, recent, trend] = await Promise.all([
+      accountPool.query(`
+        SELECT COUNT(*) AS unique_visitors, COALESCE(SUM(total_visits), 0) AS total_visits,
+          COALESCE(SUM(page_views), 0) AS page_views
+        FROM aeroam_analytics_visitors
+      `),
+      accountPool.query(`
+        WITH ranges AS (
+          SELECT 'today' AS period, CURRENT_DATE AS start_day
+          UNION ALL SELECT 'week', CURRENT_DATE - 6
+          UNION ALL SELECT 'month', CURRENT_DATE - 29
+        )
+        SELECT ranges.period, COALESCE(SUM(daily.visits), 0) AS visits,
+          COALESCE(SUM(daily.page_views), 0) AS page_views,
+          (SELECT COUNT(DISTINCT visitor_hash) FROM aeroam_analytics_daily_visitors
+            WHERE day >= ranges.start_day AND day <= CURRENT_DATE) AS unique_visitors
+        FROM ranges
+        LEFT JOIN aeroam_analytics_daily daily ON daily.day >= ranges.start_day AND daily.day <= CURRENT_DATE
+        GROUP BY ranges.period, ranges.start_day
+      `),
+      accountPool.query(`
+        SELECT path, SUM(page_views) AS page_views
+        FROM aeroam_analytics_daily
+        GROUP BY path
+        ORDER BY SUM(page_views) DESC, path
+        LIMIT 8
+      `),
+      accountPool.query(`
+        SELECT SUBSTRING(visitor_hash, 1, 8) AS visitor_id, last_seen, total_visits, page_views, last_path
+        FROM aeroam_analytics_visitors
+        ORDER BY last_seen DESC
+        LIMIT 12
+      `),
+      accountPool.query(`
+        SELECT days.day::date::text AS day, COALESCE(SUM(daily.visits), 0) AS visits,
+          COALESCE(SUM(daily.page_views), 0) AS page_views,
+          (SELECT COUNT(*) FROM aeroam_analytics_daily_visitors visitors WHERE visitors.day = days.day::date) AS unique_visitors
+        FROM generate_series(CURRENT_DATE - 29, CURRENT_DATE, INTERVAL '1 day') AS days(day)
+        LEFT JOIN aeroam_analytics_daily daily ON daily.day = days.day::date
+        GROUP BY days.day ORDER BY days.day
+      `)
+    ]);
+    return response.json({
+      totals: totals.rows[0],
+      periods: periods.rows,
+      pages: pages.rows,
+      recent: recent.rows,
+      trend: trend.rows
+    });
+  } catch (error) {
+    console.error("Owner analytics lookup failed:", error.message);
+    return apiError(response, 503, "analytics_unavailable", "Analytics data is temporarily unavailable.");
   }
 });
 
@@ -1062,6 +1249,16 @@ app.get("/styles.css", (_request, response, next) => {
 app.get("/favicon.svg", (_request, response, next) => {
   response.sendFile("favicon.svg", { root: publicDirectory }, (error) => {
     if (error) next(error);
+  });
+});
+app.get("/downloads/AeroAM.apk", (_request, response, next) => {
+  response.download("downloads/AeroAM.apk", "AeroAM.apk", { root: publicDirectory }, (error) => {
+    if (error && !response.headersSent) next(error);
+  });
+});
+app.get("/downloads/AMVelo.apk", (_request, response, next) => {
+  response.download("downloads/AMVelo.apk", "AMVelo.apk", { root: publicDirectory }, (error) => {
+    if (error && !response.headersSent) next(error);
   });
 });
 
