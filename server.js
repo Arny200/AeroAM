@@ -651,6 +651,53 @@ function gameRoomToken(request) {
   return match?.[1] || "";
 }
 
+app.post("/api/games/gap/rooms", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.status(201).json(collisionRooms.createGapRoom(request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Creating a Gap flight party");
+  }
+});
+
+app.post("/api/games/gap/rooms/:roomId/join", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.joinGapRoom(request.params.roomId, request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Joining a Gap flight party");
+  }
+});
+
+app.get("/api/games/gap/rooms/:roomId", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.getGapRoomState(request.params.roomId, gameRoomToken(request)));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Reading a Gap flight party");
+  }
+});
+
+app.post("/api/games/gap/rooms/:roomId/run", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.updateGapRun(
+      request.params.roomId, gameRoomToken(request), request.body || {}
+    ));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Updating a Gap flight run");
+  }
+});
+
+app.post("/api/games/gap/rooms/:roomId/leave", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json({ left: collisionRooms.leaveGapRoom(request.params.roomId, gameRoomToken(request)) });
+  } catch (error) {
+    return gameRoomFailure(response, error, "Leaving a Gap flight party");
+  }
+});
+
 async function getAviationStockData(company) {
   const cached = aviationStockCache.get(company.id);
   if (cached && Date.now() - cached.fetchedAt < aviationStockCacheTtlMs) return cached.data;

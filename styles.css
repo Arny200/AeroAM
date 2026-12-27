@@ -814,6 +814,14 @@ option{background:var(--panel);color:var(--text)}
 .flight-game-controls #flight-game-restart{min-width:120px}
 .flight-game-controls>span{margin-left:auto;color:var(--muted);font-size:10px;text-align:right}
 .flight-game-help{margin:12px 0 0;color:var(--muted);font-size:10px;line-height:1.5}
+.flight-game-party-lobby,.flight-game-party-session{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.flight-game-party-name-row{display:flex;align-items:end;gap:9px;margin-top:10px}
+.flight-game-party-name-row label{display:grid;flex:1;gap:7px;min-width:0;color:var(--muted);font-size:10px}
+.flight-game-party-name-row input{width:100%;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--text);font-size:12px}
+.flight-game-party-header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.flight-game-party-header>div{display:grid;gap:5px}
+.flight-game-party-header strong{font:600 12px var(--mono);color:var(--text)}
+.flight-game-party-session .collision-score-row.you{border-color:var(--accent)}
 .aviation-stock-game{max-width:1000px;margin:18px auto 0;padding:clamp(18px,4vw,26px)}
 .aviation-stock-heading,.aviation-stock-chart-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}
 .aviation-stock-heading h2{margin:6px 0;font:600 18px Manrope,sans-serif}
@@ -909,6 +917,9 @@ body.collision-game-active .plane-marker,body.collision-game-active .replay-airc
   .flight-game-heading .intro-copy{max-width:38ch}
   .flight-game-controls{flex-wrap:wrap}
   .flight-game-controls>span{width:100%;margin:2px 0 0;text-align:left}
+  .flight-game-party-name-row{align-items:stretch;flex-direction:column}
+  .flight-game-party-name-row button{justify-content:center}
+  .flight-game-party-header{align-items:flex-start}
   #flight-game-canvas{height:250px}
   .collision-lobby-grid{grid-template-columns:1fr}
   .collision-lobby-actions{align-items:stretch;flex-direction:column}

@@ -28,6 +28,45 @@ test("private rooms receive unique codes and expose no player tokens", () => {
   }
 });
 
+test("Gap flight parties sync run scores, preserve best scores, and clean up on leave", () => {
+  const host = rooms.createGapRoom({ name: "Host" });
+  let guest;
+  try {
+    assert.match(host.state.roomCode, /^[A-HJ-NP-Z2-9]{6}$/);
+    assert.equal(JSON.stringify(host.state).includes(host.token), false);
+    guest = rooms.joinGapRoom(host.state.roomCode.toLowerCase(), { name: "Guest" });
+    assert.equal(guest.state.roomId, host.state.roomId);
+    assert.equal(guest.state.players.length, 2);
+
+    let state = rooms.updateGapRun(host.state.roomId, host.token, { score: 3, status: "flying" });
+    const pilot = state.players.find((player) => player.id === state.you);
+    assert.equal(pilot.score, 3);
+    assert.equal(pilot.bestScore, 3);
+    state = rooms.updateGapRun(host.state.roomId, host.token, { score: 0, status: "flying" });
+    assert.equal(state.players.find((player) => player.id === state.you).bestScore, 3);
+    assert.throws(
+      () => rooms.updateGapRun(host.state.roomId, host.token, { score: 1.5, status: "flying" }),
+      { code: "invalid_score" }
+    );
+    assert.throws(
+      () => rooms.getGapRoomState(host.state.roomId, "0".repeat(64)),
+      { code: "game_session_invalid" }
+    );
+
+    rooms.leaveGapRoom(guest.state.roomId, guest.token);
+    guest = null;
+    rooms.leaveGapRoom(host.state.roomId, host.token);
+    assert.throws(() => rooms.getGapRoomState(host.state.roomId, host.token), { code: "room_not_found" });
+  } finally {
+    if (guest) rooms.leaveGapRoom(guest.state.roomId, guest.token);
+    try {
+      rooms.leaveGapRoom(host.state.roomId, host.token);
+    } catch (error) {
+      if (error.code !== "room_not_found") throw error;
+    }
+  }
+});
+
 test("joining rejects a colour already in use and returns available colours", () => {
   const host = rooms.createRoom({ name: "Host", color: "#8da8ff", origin });
   try {

@@ -19,6 +19,7 @@ const atcCollisionRadius = 30;
 const atcCollisionAltitudeSeparationFt = 900;
 const atcMaxAircraft = 10;
 const atcRooms = new Map();
+const gapRooms = new Map();
 const colorOptions = [
   { value: "#8da8ff", label: "Blue" },
   { value: "#d9ad7c", label: "Sand" },
@@ -73,12 +74,12 @@ function makeRoomCode() {
   do {
     const bytes = randomBytes(roomCodeLength);
     code = Array.from(bytes, (byte) => roomCodes[byte % roomCodes.length]).join("");
-  } while (rooms.has(code) || atcRooms.has(code));
+  } while (rooms.has(code) || atcRooms.has(code) || gapRooms.has(code));
   return code;
 }
 
 function makeRoom(mode, origin) {
-  if (rooms.size + atcRooms.size >= maxActiveRooms) {
+  if (rooms.size + atcRooms.size + gapRooms.size >= maxActiveRooms) {
     throw new GameRoomError(503, "rooms_busy", "The game room service is busy. Please retry shortly.");
   }
   const code = mode === "multiplayer" ? makeRoomCode() : "";
@@ -270,6 +271,117 @@ function leaveRoom(roomId, token) {
   return true;
 }
 
+function makeGapRoom() {
+  if (rooms.size + atcRooms.size + gapRooms.size >= maxActiveRooms) {
+    throw new GameRoomError(503, "rooms_busy", "The game room service is busy. Please retry shortly.");
+  }
+  const code = makeRoomCode();
+  const room = { id: code, code, players: new Map(), tokens: new Map() };
+  gapRooms.set(room.id, room);
+  return room;
+}
+
+function addGapPlayer(room, name) {
+  const id = randomUUID();
+  const token = randomBytes(32).toString("hex");
+  const player = { id, name, score: 0, bestScore: 0, status: "ready", lastSeenAt: Date.now() };
+  room.players.set(id, player);
+  room.tokens.set(hashToken(token), id);
+  return { player, token };
+}
+
+function gapStateFor(room, playerId) {
+  return {
+    roomId: room.id,
+    roomCode: room.code,
+    you: playerId,
+    maxPlayers,
+    players: [...room.players.values()].map((player) => ({
+      id: player.id,
+      name: player.name,
+      score: player.score,
+      bestScore: player.bestScore,
+      status: player.status
+    }))
+  };
+}
+
+function findGapPlayer(roomId, token) {
+  const room = gapRooms.get(roomId);
+  if (!room) throw new GameRoomError(404, "room_not_found", "That Gap flight party has ended or expired.");
+  if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
+    throw new GameRoomError(401, "game_session_invalid", "Your Gap flight party session is no longer valid.");
+  }
+  const playerId = room.tokens.get(hashToken(token));
+  const player = playerId && room.players.get(playerId);
+  if (!player) throw new GameRoomError(401, "game_session_invalid", "Your Gap flight party session is no longer valid.");
+  return { room, player };
+}
+
+function createGapRoom({ name }) {
+  const normalizedName = normalizeName(name);
+  const room = makeGapRoom();
+  const { player, token } = addGapPlayer(room, normalizedName);
+  return { token, state: gapStateFor(room, player.id) };
+}
+
+function joinGapRoom(codeValue, { name }) {
+  const code = typeof codeValue === "string" ? codeValue.trim().toUpperCase() : "";
+  if (!new RegExp(`^[${roomCodes}]{${roomCodeLength}}$`).test(code)) {
+    throw new GameRoomError(400, "invalid_room_code", "Enter a valid six-character Gap flight party code.");
+  }
+  const room = gapRooms.get(code);
+  if (!room) throw new GameRoomError(404, "room_not_found", "That Gap flight party does not exist or has ended.");
+  if (room.players.size >= maxPlayers) throw new GameRoomError(409, "room_full", "This Gap flight party is full.");
+  const { player, token } = addGapPlayer(room, normalizeName(name));
+  return { token, state: gapStateFor(room, player.id) };
+}
+
+function getGapRoomState(roomId, token) {
+  const { room, player } = findGapPlayer(roomId, token);
+  player.lastSeenAt = Date.now();
+  return gapStateFor(room, player.id);
+}
+
+function updateGapRun(roomId, token, { score, status } = {}) {
+  const { room, player } = findGapPlayer(roomId, token);
+  if (!Number.isInteger(score) || score < 0 || score > 100_000) {
+    throw new GameRoomError(400, "invalid_score", "Gap flight scores must be whole numbers from 0 to 100000.");
+  }
+  if (!["flying", "crashed"].includes(status)) {
+    throw new GameRoomError(400, "invalid_run_status", "Choose a valid Gap flight status.");
+  }
+  player.score = score;
+  player.bestScore = Math.max(player.bestScore, score);
+  player.status = status;
+  player.lastSeenAt = Date.now();
+  return gapStateFor(room, player.id);
+}
+
+function leaveGapRoom(roomId, token) {
+  const { room, player } = findGapPlayer(roomId, token);
+  room.players.delete(player.id);
+  for (const [tokenHash, id] of room.tokens) {
+    if (id === player.id) room.tokens.delete(tokenHash);
+  }
+  if (!room.players.size) gapRooms.delete(room.id);
+  return true;
+}
+
+function simulateGapRooms(now) {
+  for (const room of gapRooms.values()) {
+    for (const player of [...room.players.values()]) {
+      if (now - player.lastSeenAt > disconnectTimeoutMs) {
+        room.players.delete(player.id);
+        for (const [tokenHash, id] of room.tokens) {
+          if (id === player.id) room.tokens.delete(tokenHash);
+        }
+      }
+    }
+    if (!room.players.size) gapRooms.delete(room.id);
+  }
+}
+
 function setAiInput(room, player) {
   const targets = [...room.players.values()].filter((entry) => !entry.isAI);
   if (!targets.length) {
@@ -394,7 +506,7 @@ function normalizeAtcAirport(value) {
 }
 
 function makeAtcRoom(mode) {
-  if (rooms.size + atcRooms.size >= maxActiveRooms) {
+  if (rooms.size + atcRooms.size + gapRooms.size >= maxActiveRooms) {
     throw new GameRoomError(503, "rooms_busy", "The game room service is busy. Please retry shortly.");
   }
   const code = mode === "multiplayer" ? makeRoomCode() : "";
@@ -841,6 +953,7 @@ const simulationTimer = setInterval(() => {
   lastTickAt = now;
   for (const room of rooms.values()) simulateRoom(room, deltaSeconds);
   for (const room of [...atcRooms.values()]) simulateAtcRoom(room, now, deltaSeconds);
+  simulateGapRooms(now);
 }, 50);
 simulationTimer.unref();
 
@@ -853,6 +966,11 @@ module.exports = {
   stepRoom,
   getRoomState,
   leaveRoom,
+  createGapRoom,
+  joinGapRoom,
+  getGapRoomState,
+  updateGapRun,
+  leaveGapRoom,
   createAtcSolo,
   createAtcRoomSession,
   joinAtcRoom,

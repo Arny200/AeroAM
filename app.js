@@ -48,6 +48,8 @@
   let aviationStockController;
   let flightGameFrame = 0;
   const flightGame = { status: "ready", score: 0, y: 0, velocity: 0, pipes: [], width: 0, height: 0, lastTimestamp: 0 };
+  const flightGameParty = { session: null, pollTimer: 0, pollBackoff: 0, syncQueue: Promise.resolve() };
+  const flightGamePartyPollIntervalMs = 1200;
   const aircraftIconPath = "M21.5 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13.5 19v-5.5z";
   const flightGamePlanePath = new Path2D(aircraftIconPath);
   const collisionAchievementKey = "aeroam-collision-achievements-v1";
@@ -147,6 +149,7 @@
   const sharedFlightIcao = sharedFlightQuery.get("flight")?.trim().toUpperCase() || "";
   const collisionInviteCode = sharedFlightQuery.get("collisionRoom")?.trim().toUpperCase() || "";
   const atcInviteCode = sharedFlightQuery.get("atcRoom")?.trim().toUpperCase() || "";
+  const gapInviteCode = sharedFlightQuery.get("gapRoom")?.trim().toUpperCase() || "";
   const sharedFlightLat = Number(sharedFlightQuery.get("lat"));
   const sharedFlightLon = Number(sharedFlightQuery.get("lon"));
   const sharedFlightCenter = sharedFlightQuery.has("lat") && sharedFlightQuery.has("lon") &&
@@ -2232,6 +2235,140 @@
     }
   }
 
+  function setFlightGamePartyLobbyStatus(message, isError = false) {
+    const status = $("flight-game-party-lobby-status");
+    status.textContent = message;
+    status.classList.toggle("error", isError);
+  }
+  function setFlightGamePartySessionStatus(message) {
+    const status = $("flight-game-party-session-status");
+    if (status.textContent !== message) status.textContent = message;
+  }
+  function renderFlightGameParty(state) {
+    if (!flightGameParty.session) return;
+    flightGameParty.session.state = state;
+    $("flight-game-party-count").textContent = `${state.players.length}/${state.maxPlayers} PILOTS`;
+    const players = [...state.players].sort((first, second) =>
+      second.bestScore - first.bestScore || second.score - first.score || first.name.localeCompare(second.name));
+    $("flight-game-party-scoreboard").replaceChildren(...players.map((player) => {
+      const row = el("div", `collision-score-row${player.id === state.you ? " you" : ""}`);
+      const identity = el("div", "collision-score-identity");
+      const name = el("span", "", player.name);
+      const status = player.status === "flying" ? `FLYING · ${player.score}`
+        : player.status === "crashed" ? `CRASHED · ${player.score}` : "READY";
+      identity.append(name, el("small", "", status));
+      row.append(identity, el("span", "collision-score-value", `BEST ${player.bestScore}`));
+      return row;
+    }));
+    setFlightGamePartySessionStatus(players.length === 1
+      ? `Party ${state.roomCode} · waiting for more pilots to join.`
+      : `Party ${state.roomCode} · best scores update as pilots fly.`);
+  }
+  function scheduleFlightGamePartyPoll(delay = flightGamePartyPollIntervalMs) {
+    clearTimeout(flightGameParty.pollTimer);
+    if (!flightGameParty.session) return;
+    flightGameParty.pollTimer = setTimeout(pollFlightGameParty, delay);
+  }
+  async function pollFlightGameParty() {
+    const session = flightGameParty.session;
+    if (!session) return;
+    flightGameParty.pollTimer = 0;
+    try {
+      const state = await collisionApi(`/api/games/gap/rooms/${encodeURIComponent(session.roomId)}`, {
+        token: session.token
+      });
+      if (flightGameParty.session !== session) return;
+      flightGameParty.pollBackoff = 0;
+      renderFlightGameParty(state);
+    } catch (error) {
+      if (flightGameParty.session !== session) return;
+      if (error.code === "room_not_found" || error.code === "game_session_invalid") {
+        exitFlightGameParty(false, error.message);
+        return;
+      }
+      console.error("Gap flight party connection was interrupted.", error);
+      setFlightGamePartySessionStatus("Connection interrupted · reconnecting…");
+      flightGameParty.pollBackoff = Math.min(flightGameParty.pollBackoff ? flightGameParty.pollBackoff * 2 : 600, 5000);
+    } finally {
+      if (flightGameParty.session === session) {
+        scheduleFlightGamePartyPoll(flightGameParty.pollBackoff || flightGamePartyPollIntervalMs);
+      }
+    }
+  }
+  function reportFlightGamePartyRun(status, score = flightGame.score) {
+    const session = flightGameParty.session;
+    if (!session) return;
+    const update = flightGameParty.syncQueue.then(async () => {
+      if (flightGameParty.session !== session) return;
+      const state = await collisionApi(`/api/games/gap/rooms/${encodeURIComponent(session.roomId)}/run`, {
+        method: "POST", token: session.token, body: { score, status }
+      });
+      if (flightGameParty.session === session) {
+        flightGameParty.pollBackoff = 0;
+        renderFlightGameParty(state);
+      }
+    });
+    flightGameParty.syncQueue = update.catch((error) => {
+      if (flightGameParty.session !== session) return;
+      if (error.code === "room_not_found" || error.code === "game_session_invalid") {
+        exitFlightGameParty(false, error.message);
+      } else {
+        console.error("Could not update the Gap flight party score.", error);
+        setFlightGamePartySessionStatus("Score sync interrupted · retrying with the next update.");
+      }
+    });
+  }
+  function beginFlightGameParty(result) {
+    const state = result.state;
+    flightGameParty.session = { roomId: state.roomId, roomCode: state.roomCode, token: result.token, state };
+    $("flight-game-party-lobby").classList.add("hidden");
+    $("flight-game-party-session").classList.remove("hidden");
+    $("flight-game-party-code").textContent = state.roomCode;
+    const invite = new URL(location.href);
+    invite.search = "";
+    invite.searchParams.set("gapRoom", state.roomCode);
+    invite.hash = "gap-flight";
+    $("flight-game-invite-link").value = invite.toString();
+    renderFlightGameParty(state);
+    scheduleFlightGamePartyPoll(0);
+    if (flightGame.status === "running") reportFlightGamePartyRun("flying");
+    else if (flightGame.status === "over") reportFlightGamePartyRun("crashed");
+  }
+  async function startFlightGameParty(endpoint) {
+    const buttons = [$("flight-game-party-create"), $("flight-game-party-join")];
+    buttons.forEach((button) => { button.disabled = true; });
+    setFlightGamePartyLobbyStatus("Connecting to the party server…");
+    try {
+      const result = await collisionApi(endpoint, {
+        method: "POST",
+        body: { name: $("flight-game-pilot-name").value.trim() }
+      });
+      beginFlightGameParty(result);
+    } catch (error) {
+      console.error("Could not start the Gap flight party.", error);
+      setFlightGamePartyLobbyStatus(error.message || "The party could not start. Please try again.", true);
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  }
+  function exitFlightGameParty(notifyServer = true, lobbyMessage = "You left the party.") {
+    const session = flightGameParty.session;
+    if (!session) return;
+    flightGameParty.session = null;
+    clearTimeout(flightGameParty.pollTimer);
+    flightGameParty.pollTimer = 0;
+    flightGameParty.pollBackoff = 0;
+    if (notifyServer) {
+      collisionApi(`/api/games/gap/rooms/${encodeURIComponent(session.roomId)}/leave`, {
+        method: "POST", token: session.token, body: {}, keepalive: true
+      }).catch((error) => console.error("Could not send the Gap flight party leave notification.", error));
+    }
+    $("flight-game-party-session").classList.add("hidden");
+    $("flight-game-party-lobby").classList.remove("hidden");
+    $("flight-game-party-code-input").value = "";
+    $("flight-game-party-scoreboard").replaceChildren();
+    setFlightGamePartyLobbyStatus(lobbyMessage);
+  }
   function startFlightGame() {
     resizeFlightGame();
     flightGame.status = "running";
@@ -2242,6 +2379,7 @@
     flightGame.lastTimestamp = 0;
     $("flight-game-status").textContent = "Flight in progress";
     drawFlightGame();
+    reportFlightGamePartyRun("flying", 0);
     queueFlightGameFrame();
   }
 
@@ -2276,12 +2414,13 @@
         scored: false
       });
     }
-    const speed = Math.max(105, width * 0.34);
+    const speed = Math.max(105, width * 0.34) * (1 + Math.min(flightGame.score, 20) * 0.015);
     for (const pipe of flightGame.pipes) {
       pipe.x -= speed * delta;
       if (!pipe.scored && pipe.x + pipeWidth < planeX) {
         pipe.scored = true;
         flightGame.score += 1;
+        reportFlightGamePartyRun("flying", flightGame.score);
       }
       const overlapsPlane = pipe.x < planeX + planeRadius && pipe.x + pipeWidth > planeX - planeRadius;
       if (overlapsPlane && (flightGame.y - planeRadius < pipe.gapY - gap / 2 || flightGame.y + planeRadius > pipe.gapY + gap / 2)) {
@@ -2294,6 +2433,7 @@
       $("flight-game-status").textContent = `Flight over · Score ${flightGame.score}`;
       flightGame.lastTimestamp = 0;
       drawFlightGame();
+      reportFlightGamePartyRun("crashed", flightGame.score);
       return;
     }
     drawFlightGame();
@@ -4463,6 +4603,7 @@
   function setPage(pageId) {
     if (collisionSession && pageId !== "games-page") exitCollisionGame();
     if (atcSession && pageId !== "games-page") exitAtcGame();
+    if (flightGameParty.session && pageId !== "games-page") exitFlightGameParty();
     closeAccount();
     document.body.classList.remove("fullscreen-map-mode");
     document.querySelectorAll(".page-view").forEach((page) => page.classList.toggle("active", page.id === pageId));
@@ -4516,9 +4657,10 @@
     if (pageId === "admin-page") loadAdminAnalytics();
   }
   function applyStartupPage() {
-    const startupPage = collisionInviteCode || atcInviteCode ? "games-page" : settings.startupPage;
+    const startupPage = collisionInviteCode || atcInviteCode || gapInviteCode ? "games-page" : settings.startupPage;
     if (collisionInviteCode) $("collision-room-code").value = collisionInviteCode;
     if (atcInviteCode) $("atc-room-code").value = atcInviteCode;
+    if (gapInviteCode) $("flight-game-party-code-input").value = gapInviteCode;
     const pageId = startupPage === "standby" || startupPage === "fullscreen-map" ? "map-page" : startupPage;
     setPage(pageId);
     if (startupPage === "fullscreen-map") document.body.classList.add("fullscreen-map-mode");
@@ -4827,6 +4969,33 @@
   });
   $("flight-game-flap").addEventListener("click", flapFlightGame);
   $("flight-game-restart").addEventListener("click", startFlightGame);
+  $("flight-game-party-create").addEventListener("click", () => startFlightGameParty("/api/games/gap/rooms"));
+  $("flight-game-party-join").addEventListener("click", () => {
+    let code;
+    try {
+      code = roomCodeFromInput($("flight-game-party-code-input").value, "gapRoom");
+    } catch (error) {
+      setFlightGamePartyLobbyStatus(error.message, true);
+      return;
+    }
+    startFlightGameParty(`/api/games/gap/rooms/${encodeURIComponent(code)}/join`);
+  });
+  $("flight-game-party-code-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") $("flight-game-party-join").click();
+  });
+  $("flight-game-party-leave").addEventListener("click", () => exitFlightGameParty());
+  $("flight-game-party-copy").addEventListener("click", async () => {
+    const invite = $("flight-game-invite-link");
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable.");
+      await navigator.clipboard.writeText(invite.value);
+      setFlightGamePartySessionStatus("Invitation link copied.");
+    } catch (error) {
+      invite.focus();
+      invite.select();
+      setFlightGamePartySessionStatus("Invite link selected · copy it to share.");
+    }
+  });
   $("quiz-player-count").addEventListener("change", (event) => {
     settings.quizPlayerCount = Number(event.target.value);
     saveSettings();
@@ -5063,6 +5232,12 @@
     collisionApi(`/api/games/atc/rooms/${encodeURIComponent(atcSession.roomId)}/leave`, {
       method: "POST", token: atcSession.token, body: {}, keepalive: true
     }).catch((error) => console.error("Could not notify the ATC server before leaving the page.", error));
+  });
+  window.addEventListener("pagehide", () => {
+    if (!flightGameParty.session) return;
+    collisionApi(`/api/games/gap/rooms/${encodeURIComponent(flightGameParty.session.roomId)}/leave`, {
+      method: "POST", token: flightGameParty.session.token, body: {}, keepalive: true
+    }).catch((error) => console.error("Could not notify the Gap flight party before leaving the page.", error));
   });
   window.addEventListener("orientationchange", () => setTimeout(() => {
     map?.resize();
