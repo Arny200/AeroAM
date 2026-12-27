@@ -46,6 +46,8 @@
   const collisionAchievementKey = "aeroam-collision-achievements-v1";
   const collisionPollIntervalMs = 100;
   const collisionWorldSpanMeters = 12_000;
+  const atcWorldSize = 1000;
+  const atcWorldSpanMeters = 30_000;
   const collisionAchievementDefinitions = [
     { id: "first-flight", title: "First flight", detail: "Join your first aircraft collision game." },
     { id: "first-impact", title: "First impact", detail: "Score your first collision point." },
@@ -54,6 +56,7 @@
   let collisionAchievementsUnlocked = new Set(readLocalList(collisionAchievementKey)
     .filter((id) => collisionAchievementDefinitions.some((achievement) => achievement.id === id)));
   let collisionSession = null;
+  let atcSession = null;
   let collisionPollTimer;
   let collisionPollInFlight = false;
   let collisionPollPending = false;
@@ -68,7 +71,17 @@
   let collisionLastScore = 0;
   let collisionScoreFeedbackTimer;
   let collisionScoreboardSignature = "";
+  let atcPollTimer;
+  let atcPollInFlight = false;
+  let atcPollBackoff = 0;
+  let atcStopwatchTimer;
+  let atcAirportSearchTimer;
+  let atcAirportRequestController;
+  let atcSelectedAirport = null;
+  let atcSelectedAircraftId = "";
+  let atcScoreboardSignature = "";
   const collisionMarkers = new Map();
+  const atcMarkers = new Map();
   const collisionHeldDirections = new Set();
   let currentQuizMode = "icao";
   let quizPendingScores = [];
@@ -123,6 +136,7 @@
   const sharedFlightQuery = new URLSearchParams(location.search);
   const sharedFlightIcao = sharedFlightQuery.get("flight")?.trim().toUpperCase() || "";
   const collisionInviteCode = sharedFlightQuery.get("collisionRoom")?.trim().toUpperCase() || "";
+  const atcInviteCode = sharedFlightQuery.get("atcRoom")?.trim().toUpperCase() || "";
   const sharedFlightLat = Number(sharedFlightQuery.get("lat"));
   const sharedFlightLon = Number(sharedFlightQuery.get("lon"));
   const sharedFlightCenter = sharedFlightQuery.has("lat") && sharedFlightQuery.has("lon") &&
@@ -702,13 +716,13 @@
   }
 
   function scheduleAircraftRefresh() {
-    if (collisionSession) return;
+    if (collisionSession || atcSession) return;
     clearTimeout(refreshDebounceTimer);
     refreshDebounceTimer = setTimeout(refreshAircraft, 400);
   }
 
   async function refreshAircraft() {
-    if (!map || collisionSession) return;
+    if (!map || collisionSession || atcSession) return;
     if (Date.now() < nextAircraftRefreshAt) return;
     const minimumInterval = 3_000 - (Date.now() - lastAircraftRefreshAt);
     if (minimumInterval > 0) {
@@ -835,7 +849,7 @@
   }
 
   function renderAircraft() {
-    if (!map || collisionSession) return;
+    if (!map || collisionSession || atcSession) return;
     const visibleAircraft = getFilteredAircraft();
     const liveIcaos = new Set(visibleAircraft.map((flight) => flight.icao));
     for (const [icao, marker] of markers) {
@@ -917,7 +931,7 @@
     }
     updateAircraftTrail();
     if (replayActiveIcao) setReplayRoute(aircraftTrail[replayActiveIcao] || []);
-    if (collisionSession) setCollisionMapLayers(true);
+    if (collisionSession || atcSession) setCollisionMapLayers(true);
   }
   function setCollisionMapLayers(hidden) {
     if (!map) return;
@@ -2235,10 +2249,11 @@
     if (!collisionAnimationFrame) collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
   }
 
-  function mountCollisionMap(origin) {
+  function mountGameMap(origin, stage, bodyClass, zoom, isActive) {
     if (!map || !window.maplibregl) throw new Error("The live map is still loading. Try again in a moment.");
     const mapElement = $("map");
-    if (mapElement.parentElement !== $("collision-map-stage")) {
+    const gameStages = [$("collision-map-stage"), $("atc-map-stage")];
+    if (!gameStages.includes(mapElement.parentElement)) {
       collisionMapHome = mapElement.parentElement;
       const center = map.getCenter();
       collisionMapPreviousCamera = {
@@ -2250,7 +2265,7 @@
     }
     requestController?.abort();
     clearTimeout(refreshDebounceTimer);
-    document.body.classList.add("collision-game-active");
+    document.body.classList.add(bodyClass);
     map.keyboard.disable();
     map.scrollZoom.disable();
     map.doubleClickZoom.disable();
@@ -2260,22 +2275,23 @@
     map.dragRotate.disable();
     map.dragPan.disable();
     setCollisionMapLayers(true);
-    $("collision-map-stage").append(mapElement);
+    stage.append(mapElement);
     requestAnimationFrame(() => {
-      if (!collisionSession) return;
+      if (!isActive()) return;
       map.resize();
-      map.flyTo({ center: [origin.lon, origin.lat], zoom: 11.8, bearing: 0, pitch: 0, duration: 750 });
+      map.flyTo({ center: [origin.lon, origin.lat], zoom, bearing: 0, pitch: 0, duration: 750 });
     });
   }
 
-  function restoreCollisionMap() {
-    removeCollisionMarkers();
-    document.body.classList.remove("collision-game-active");
+  function restoreGameMap(bodyClass, removeMarkers) {
+    removeMarkers();
+    document.body.classList.remove(bodyClass);
     if (collisionMapHome && $("map").parentElement !== collisionMapHome) collisionMapHome.append($("map"));
     const previousCamera = collisionMapPreviousCamera;
     collisionMapPreviousCamera = null;
     requestAnimationFrame(() => {
-      if (!map || collisionSession || $("map").parentElement === $("collision-map-stage")) return;
+      if (!map || collisionSession || atcSession ||
+          [$("collision-map-stage"), $("atc-map-stage")].includes($("map").parentElement)) return;
       map.resize();
       if (previousCamera) map.jumpTo(previousCamera);
       map.keyboard.enable();
@@ -2291,6 +2307,22 @@
       renderAircraft();
       refreshAircraft();
     });
+  }
+
+  function mountCollisionMap(origin) {
+    mountGameMap(origin, $("collision-map-stage"), "collision-game-active", 11.8, () => Boolean(collisionSession));
+  }
+
+  function restoreCollisionMap() {
+    restoreGameMap("collision-game-active", removeCollisionMarkers);
+  }
+
+  function mountAtcMap(airport) {
+    mountGameMap(airport, $("atc-map-stage"), "atc-game-active", 9.5, () => Boolean(atcSession));
+  }
+
+  function restoreAtcMap() {
+    restoreGameMap("atc-game-active", removeAtcMarkers);
   }
 
   function collisionPlayerPositions(state) {
@@ -2501,6 +2533,10 @@
 
   async function startCollisionGame(endpoint) {
     const buttons = [$("collision-solo-start"), $("collision-room-create"), $("collision-room-join")];
+    if (atcSession) {
+      setCollisionLobbyStatus("Exit the active ATC simulator before starting another map game.", true);
+      return;
+    }
     if (!map) {
       setCollisionLobbyStatus("The live map is still loading. Try again in a moment.", true);
       return;
@@ -2525,13 +2561,13 @@
     }
   }
 
-  function roomCodeFromInput(value) {
+  function roomCodeFromInput(value, queryParameter = "collisionRoom") {
     const trimmed = value.trim();
     let code = trimmed;
     if (trimmed.includes("://") || trimmed.includes("?")) {
       try {
         const invite = new URL(trimmed, location.href);
-        code = invite.searchParams.get("collisionRoom") || "";
+        code = invite.searchParams.get(queryParameter) || "";
       } catch (error) {
         throw new Error("Enter a valid room code or invitation link.");
       }
@@ -2650,6 +2686,354 @@
     setCollisionLobbyStatus(lobbyMessage);
     updateCollisionColorOptions(null);
     restoreCollisionMap();
+    queueFlightGameFrame();
+  }
+
+  function setAtcLobbyStatus(message, isError = false) {
+    const status = $("atc-lobby-status");
+    status.textContent = message;
+    status.classList.toggle("error", isError);
+  }
+
+  function setAtcSessionStatus(message) {
+    const status = $("atc-session-status");
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  async function searchAtcAirports(query) {
+    const controller = new AbortController();
+    atcAirportRequestController = controller;
+    try {
+      const response = await fetch(`/api/airport-search?q=${encodeURIComponent(query)}`, { signal: controller.signal });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error?.message || "Airport search is temporarily unavailable.");
+      if (atcAirportRequestController !== controller) return;
+      const airports = (data.airports || []).filter((airport) => /^[A-Z0-9]{4}$/.test(airport.icao || ""));
+      const results = $("atc-airport-results");
+      if (!airports.length) {
+        results.replaceChildren(el("p", "atc-traffic-empty", "No ICAO-coded airports found."));
+        results.classList.remove("hidden");
+        setAtcLobbyStatus("No ICAO-coded airports match that search.");
+        return;
+      }
+      results.replaceChildren(...airports.map((airport) => {
+        const button = el("button", "", `${airport.icao} · ${airport.name}${airport.country ? ` · ${airport.country}` : ""}`);
+        button.type = "button";
+        button.setAttribute("role", "option");
+        button.addEventListener("click", () => {
+          atcSelectedAirport = {
+            icao: airport.icao,
+            name: airport.name,
+            country: airport.country || "",
+            lat: airport.lat,
+            lon: airport.lon
+          };
+          $("atc-airport-search").value = `${airport.name} · ${airport.icao}`;
+          $("atc-selected-airport").textContent = `${airport.icao} · ${airport.name}${airport.country ? ` · ${airport.country}` : ""}`;
+          results.classList.add("hidden");
+          setAtcLobbyStatus("Airport selected.");
+        });
+        return button;
+      }));
+      results.classList.remove("hidden");
+      setAtcLobbyStatus("Select an airport from the results.");
+    } catch (error) {
+      if (error.name === "AbortError" || atcAirportRequestController !== controller) return;
+      console.error("Could not search ATC airports.", error);
+      $("atc-airport-results").classList.add("hidden");
+      setAtcLobbyStatus(error.message || "Airport search is temporarily unavailable.", true);
+    }
+  }
+
+  function formatAtcTime(milliseconds) {
+    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor(totalSeconds / 60) % 60;
+    const seconds = totalSeconds % 60;
+    return hours
+      ? `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+      : `${String(Math.floor(totalSeconds / 60)).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  }
+
+  function updateAtcStopwatch() {
+    if (!atcSession) return;
+    const state = atcSession.state;
+    const elapsed = state.phase === "playing" && state.alive && state.startedAt
+      ? Math.max(state.survivalMs, Date.now() - state.startedAt)
+      : state.survivalMs;
+    $("atc-stopwatch").textContent = formatAtcTime(elapsed);
+  }
+
+  function atcCoordinates(airport, x, y) {
+    const latitude = airport.lat + (500 - y) * atcWorldSpanMeters / atcWorldSize / 111_320;
+    const longitudeScale = Math.max(0.08, Math.cos(airport.lat * Math.PI / 180));
+    const longitude = airport.lon + (x - 500) * atcWorldSpanMeters / atcWorldSize / (111_320 * longitudeScale);
+    return [longitude, latitude];
+  }
+
+  function atcPhaseLabel(aircraft) {
+    if (aircraft.phase === "holding") return "Holding · awaiting landing";
+    if (aircraft.phase === "landing") return "On final · cleared to land";
+    if (aircraft.phase === "go-around") return "Go-around · climbing";
+    if (aircraft.phase === "waiting") return "At taxi hold · awaiting take-off";
+    if (aircraft.phase === "takeoff-roll") return "Take-off roll";
+    if (aircraft.phase === "departure") return "Departing";
+    return aircraft.phase;
+  }
+
+  function selectAtcAircraft(aircraftId) {
+    if (!atcSession) return;
+    atcSelectedAircraftId = aircraftId;
+    renderAtcState(atcSession.state);
+  }
+
+  function renderAtcMarkers(state) {
+    if (!map || !atcSession) return;
+    const activeIds = new Set(state.traffic.map((aircraft) => aircraft.id));
+    for (const [aircraftId, marker] of atcMarkers) {
+      if (!activeIds.has(aircraftId)) {
+        marker.remove();
+        atcMarkers.delete(aircraftId);
+      }
+    }
+    for (const aircraft of state.traffic) {
+      let marker = atcMarkers.get(aircraft.id);
+      if (!marker) {
+        const element = el("div", "atc-aircraft-marker");
+        const icon = el("span", "");
+        icon.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${aircraftIconPath}"/></svg>`;
+        element.append(icon, el("span", "atc-aircraft-callsign", aircraft.callsign));
+        element.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          selectAtcAircraft(aircraft.id);
+        });
+        marker = new maplibregl.Marker({ element, anchor: "center", rotationAlignment: "map" })
+          .setLngLat(atcCoordinates(state.airport, aircraft.x, aircraft.y))
+          .setRotation(aircraft.heading || 0).addTo(map);
+        atcMarkers.set(aircraft.id, marker);
+      } else {
+        marker.setLngLat(atcCoordinates(state.airport, aircraft.x, aircraft.y));
+        marker.setRotation(aircraft.heading || 0);
+      }
+      marker.getElement().classList.toggle("selected", aircraft.id === atcSelectedAircraftId);
+    }
+  }
+
+  function removeAtcMarkers() {
+    for (const marker of atcMarkers.values()) marker.remove();
+    atcMarkers.clear();
+  }
+
+  function renderAtcState(state) {
+    if (!atcSession || state.revision < atcSession.state.revision) return;
+    atcSession.state = state;
+    const selected = state.traffic.find((aircraft) => aircraft.id === atcSelectedAircraftId);
+    if (!selected) atcSelectedAircraftId = "";
+    $("atc-mode-label").textContent = state.mode === "solo" ? "SINGLEPLAYER" : "MULTIPLAYER · PRIVATE ROOM";
+    $("atc-session-title").textContent = state.airport.name;
+    $("atc-airport-label").textContent = state.airport.icao;
+    if (state.phase === "lobby") {
+      setAtcSessionStatus("Waiting for another pilot to join. Share the private-room invite; the game starts when a second pilot joins.");
+    } else if (state.phase === "countdown") {
+      setAtcSessionStatus(`Room ready · starting in ${Math.max(1, Math.ceil((state.startAt - Date.now()) / 1000))} seconds.`);
+    } else if (state.phase === "complete") {
+      const winner = state.players.find((player) => player.id === state.winnerId);
+      if (state.mode === "solo") {
+        setAtcSessionStatus(state.collision
+          ? `Collision between ${state.collision.aircraft.join(" and ")} · survived ${formatAtcTime(state.survivalMs)}.`
+          : "Simulation complete.");
+      } else {
+        setAtcSessionStatus(winner
+          ? `${winner.name} wins with the longest survival time · ${formatAtcTime(winner.survivalMs)}.`
+          : "The room has ended.");
+      }
+    } else if (!state.alive) {
+      setAtcSessionStatus(state.collision
+        ? `Collision between ${state.collision.aircraft.join(" and ")} · survived ${formatAtcTime(state.survivalMs)}.`
+        : "Your simulation has ended.");
+    } else {
+      setAtcSessionStatus(state.mode === "solo"
+        ? "Clear arrivals and departures; conflicting aircraft will end your shift."
+        : `${state.players.length} pilots · manage your own traffic; longest survival wins.`);
+    }
+
+    const scoreboardSignature = JSON.stringify([...state.players]
+      .sort((first, second) => second.survivalMs - first.survivalMs)
+      .map((player) => [player.id, player.name, player.airport.icao, player.alive, player.score,
+        Math.floor(player.survivalMs / 1000), player.id === state.you]));
+    if (scoreboardSignature !== atcScoreboardSignature) {
+      atcScoreboardSignature = scoreboardSignature;
+      $("atc-scoreboard").replaceChildren(...[...state.players]
+        .sort((first, second) => second.survivalMs - first.survivalMs)
+        .map((player) => {
+          const row = el("div", `collision-score-row${player.id === state.you ? " you" : ""}`);
+          row.setAttribute("role", "listitem");
+          const identity = el("span", "collision-score-identity");
+          identity.append(el("span", "", player.id === state.you ? `${player.name} · You` : player.name));
+          identity.append(el("small", "", `${player.airport.icao} · ${player.alive ? "ACTIVE" : "FINISHED"}`));
+          row.append(identity, el("strong", "collision-score-value", formatAtcTime(player.survivalMs)));
+          return row;
+        }));
+    }
+
+    const trafficSignature = JSON.stringify(state.traffic.map((aircraft) => [
+      aircraft.id, aircraft.phase, Math.floor(aircraft.altitude / 500), aircraft.type === "arrival",
+      aircraft.id === atcSelectedAircraftId
+    ]));
+    const trafficList = $("atc-traffic-list");
+    if (trafficSignature !== trafficList.dataset.signature) {
+      trafficList.dataset.signature = trafficSignature;
+      trafficList.replaceChildren(...(state.traffic.length ? state.traffic.map((aircraft) => {
+        const row = el("button", `atc-traffic-row${aircraft.id === atcSelectedAircraftId ? " selected" : ""}`);
+        row.type = "button";
+        row.setAttribute("aria-pressed", String(aircraft.id === atcSelectedAircraftId));
+        const name = el("span", "");
+        name.append(el("strong", "", aircraft.callsign), el("small", "", atcPhaseLabel(aircraft)));
+        row.append(name, el("span", "", aircraft.type === "arrival"
+          ? `${Math.round(aircraft.altitude)} ft` : "DEP"));
+        row.addEventListener("click", () => selectAtcAircraft(aircraft.id));
+        return row;
+      }) : [el("p", "atc-traffic-empty", state.phase === "playing" ? "Waiting for simulated traffic…" : "Traffic will appear when the game starts.")]));
+    }
+    const canIssue = state.phase === "playing" && state.alive && Boolean(selected);
+    $("atc-land").disabled = !canIssue || selected.type !== "arrival" || selected.phase !== "holding";
+    $("atc-takeoff").disabled = !canIssue || selected.type !== "departure" || selected.phase !== "waiting";
+    $("atc-go-around").disabled = !canIssue || selected.type !== "arrival" || selected.phase !== "landing";
+    renderAtcMarkers(state);
+    updateAtcStopwatch();
+  }
+
+  function beginAtcSession(result) {
+    if (!map) throw new Error("The live map is still loading. Try again in a moment.");
+    if (collisionSession) throw new Error("Exit the active aircraft collision game before starting ATC.");
+    atcSession = {
+      roomId: result.state.roomId,
+      roomCode: result.state.roomCode,
+      token: result.token,
+      state: result.state
+    };
+    atcSelectedAircraftId = "";
+    atcScoreboardSignature = "";
+    $("atc-game-lobby").classList.add("hidden");
+    $("atc-game-session").classList.remove("hidden");
+    $("atc-room-invite").classList.toggle("hidden", result.state.mode !== "multiplayer");
+    if (result.state.roomCode) {
+      $("atc-room-code-display").textContent = result.state.roomCode;
+      const invite = new URL(location.href);
+      invite.search = "";
+      invite.searchParams.set("atcRoom", result.state.roomCode);
+      invite.hash = "atc-simulator";
+      $("atc-invite-link").value = invite.toString();
+    }
+    mountAtcMap(result.state.airport);
+    renderAtcState(result.state);
+    clearInterval(atcStopwatchTimer);
+    atcStopwatchTimer = setInterval(updateAtcStopwatch, 250);
+    scheduleAtcPoll(0);
+  }
+
+  async function startAtcGame(endpoint) {
+    const buttons = [$("atc-solo-start"), $("atc-room-create"), $("atc-room-join")];
+    if (collisionSession) {
+      setAtcLobbyStatus("Exit the active aircraft collision game before starting ATC.", true);
+      return;
+    }
+    if (!map) {
+      setAtcLobbyStatus("The live map is still loading. Try again in a moment.", true);
+      return;
+    }
+    if (!atcSelectedAirport) {
+      setAtcLobbyStatus("Search for and select an airport first.", true);
+      $("atc-airport-search").focus();
+      return;
+    }
+    buttons.forEach((button) => { button.disabled = true; });
+    setAtcLobbyStatus("Connecting to the game server…");
+    try {
+      const result = await collisionApi(endpoint, {
+        method: "POST",
+        body: { name: $("atc-player-name").value.trim(), airport: atcSelectedAirport }
+      });
+      beginAtcSession(result);
+    } catch (error) {
+      console.error("Could not start the ATC simulator.", error);
+      setAtcLobbyStatus(error.message || "The ATC game could not start. Please try again.", true);
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  }
+
+  function scheduleAtcPoll(delay = 180) {
+    clearTimeout(atcPollTimer);
+    if (!atcSession) return;
+    atcPollTimer = setTimeout(pollAtcRoom, delay);
+  }
+
+  async function pollAtcRoom() {
+    if (!atcSession) return;
+    const session = atcSession;
+    try {
+      const state = await collisionApi(`/api/games/atc/rooms/${encodeURIComponent(session.roomId)}`, {
+        token: session.token
+      });
+      if (atcSession !== session) return;
+      atcPollBackoff = 0;
+      renderAtcState(state);
+    } catch (error) {
+      if (atcSession !== session) return;
+      console.error("Could not refresh the ATC room state.", error);
+      if (error.code === "room_not_found") {
+        exitAtcGame(false, error.message);
+        return;
+      }
+      setAtcSessionStatus("Connection interrupted · retrying the ATC server.");
+      atcPollBackoff = Math.min(atcPollBackoff ? atcPollBackoff * 2 : 1000, 10_000);
+    } finally {
+      if (atcSession === session) scheduleAtcPoll(atcPollBackoff || 180);
+    }
+  }
+
+  async function issueAtcClearance(clearance) {
+    if (!atcSession) return;
+    const aircraft = atcSession.state.traffic.find((entry) => entry.id === atcSelectedAircraftId);
+    if (!aircraft) {
+      $("atc-clearance-message").textContent = "Select an aircraft first.";
+      return;
+    }
+    try {
+      const state = await collisionApi(`/api/games/atc/rooms/${encodeURIComponent(atcSession.roomId)}/clearance`, {
+        method: "POST",
+        token: atcSession.token,
+        body: { aircraftId: aircraft.id, clearance }
+      });
+      renderAtcState(state);
+      $("atc-clearance-message").textContent = `${clearance === "go-around" ? "Go-around" : clearance === "takeoff" ? "Take-off" : "Landing"} clearance issued · ${aircraft.callsign}.`;
+    } catch (error) {
+      console.error("Could not issue the ATC clearance.", error);
+      $("atc-clearance-message").textContent = error.message || "Clearance could not be issued.";
+    }
+  }
+
+  function exitAtcGame(notifyServer = true, lobbyMessage = "You left the ATC room.") {
+    if (!atcSession) return;
+    const session = atcSession;
+    atcSession = null;
+    clearTimeout(atcPollTimer);
+    clearInterval(atcStopwatchTimer);
+    atcPollTimer = undefined;
+    atcStopwatchTimer = undefined;
+    if (notifyServer) {
+      collisionApi(`/api/games/atc/rooms/${encodeURIComponent(session.roomId)}/leave`, {
+        method: "POST", token: session.token, body: {}, keepalive: true
+      }).catch((error) => console.error("Could not send the ATC room leave notification.", error));
+    }
+    $("atc-game-session").classList.add("hidden");
+    $("atc-game-lobby").classList.remove("hidden");
+    $("atc-room-code").value = "";
+    $("atc-clearance-message").textContent = "Select an aircraft to issue a clearance.";
+    setAtcLobbyStatus(lobbyMessage);
+    restoreAtcMap();
     queueFlightGameFrame();
   }
 
@@ -3831,6 +4215,7 @@
   }
   function setPage(pageId) {
     if (collisionSession && pageId !== "games-page") exitCollisionGame();
+    if (atcSession && pageId !== "games-page") exitAtcGame();
     closeAccount();
     document.body.classList.remove("fullscreen-map-mode");
     document.querySelectorAll(".page-view").forEach((page) => page.classList.toggle("active", page.id === pageId));
@@ -3883,8 +4268,9 @@
     if (pageId === "admin-page") loadAdminAnalytics();
   }
   function applyStartupPage() {
-    const startupPage = collisionInviteCode ? "games-page" : settings.startupPage;
+    const startupPage = collisionInviteCode || atcInviteCode ? "games-page" : settings.startupPage;
     if (collisionInviteCode) $("collision-room-code").value = collisionInviteCode;
+    if (atcInviteCode) $("atc-room-code").value = atcInviteCode;
     const pageId = startupPage === "standby" || startupPage === "fullscreen-map" ? "map-page" : startupPage;
     setPage(pageId);
     if (startupPage === "fullscreen-map") document.body.classList.add("fullscreen-map-mode");
@@ -3909,7 +4295,7 @@
   document.addEventListener("contextmenu", (event) => event.preventDefault());
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") { setStandby(false); closeSettings(); closeAccount(); closeDetails(); }
-    if (collisionSession || !$("games-page").classList.contains("active") || !["Space", "ArrowUp", "KeyW"].includes(event.code)) return;
+    if (collisionSession || atcSession || !$("games-page").classList.contains("active") || !["Space", "ArrowUp", "KeyW"].includes(event.code)) return;
     if (event.target.closest("input,textarea,select,button,[contenteditable=true]")) return;
     event.preventDefault();
     flapFlightGame();
@@ -4094,6 +4480,50 @@
       invite.focus();
       invite.select();
       setCollisionSessionStatus("Invite link selected · copy it to share.");
+    }
+  });
+  $("atc-airport-search").addEventListener("input", (event) => {
+    clearTimeout(atcAirportSearchTimer);
+    atcAirportRequestController?.abort();
+    atcSelectedAirport = null;
+    $("atc-selected-airport").textContent = "Choose an airport to begin.";
+    const query = event.currentTarget.value.trim();
+    if (query.length < 2) {
+      $("atc-airport-results").classList.add("hidden");
+      return;
+    }
+    setAtcLobbyStatus("Searching airports…");
+    atcAirportSearchTimer = setTimeout(() => searchAtcAirports(query), 300);
+  });
+  $("atc-solo-start").addEventListener("click", () => startAtcGame("/api/games/atc/solo"));
+  $("atc-room-create").addEventListener("click", () => startAtcGame("/api/games/atc/rooms"));
+  $("atc-room-join").addEventListener("click", () => {
+    let code;
+    try {
+      code = roomCodeFromInput($("atc-room-code").value, "atcRoom");
+    } catch (error) {
+      setAtcLobbyStatus(error.message, true);
+      return;
+    }
+    startAtcGame(`/api/games/atc/rooms/${encodeURIComponent(code)}/join`);
+  });
+  $("atc-room-code").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") $("atc-room-join").click();
+  });
+  $("atc-game-exit").addEventListener("click", () => exitAtcGame());
+  $("atc-land").addEventListener("click", () => issueAtcClearance("land"));
+  $("atc-takeoff").addEventListener("click", () => issueAtcClearance("takeoff"));
+  $("atc-go-around").addEventListener("click", () => issueAtcClearance("go-around"));
+  $("atc-invite-copy").addEventListener("click", async () => {
+    const invite = $("atc-invite-link");
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable.");
+      await navigator.clipboard.writeText(invite.value);
+      setAtcSessionStatus("Invitation link copied.");
+    } catch (error) {
+      invite.focus();
+      invite.select();
+      setAtcSessionStatus("Invite link selected · copy it to share.");
     }
   });
   document.querySelectorAll("[data-collision-direction]").forEach((button) => {
@@ -4353,6 +4783,12 @@
     collisionApi(`/api/games/collision/rooms/${encodeURIComponent(collisionSession.roomId)}/leave`, {
       method: "POST", token: collisionSession.token, body: {}, keepalive: true
     }).catch((error) => console.error("Could not notify the game server before leaving the page.", error));
+  });
+  window.addEventListener("pagehide", () => {
+    if (!atcSession) return;
+    collisionApi(`/api/games/atc/rooms/${encodeURIComponent(atcSession.roomId)}/leave`, {
+      method: "POST", token: atcSession.token, body: {}, keepalive: true
+    }).catch((error) => console.error("Could not notify the ATC server before leaving the page.", error));
   });
   window.addEventListener("orientationchange", () => setTimeout(() => {
     map?.resize();

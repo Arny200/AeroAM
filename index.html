@@ -107,6 +107,35 @@
           <div class="eyebrow">MILESTONES</div><h2 id="collision-achievements-title">Achievements</h2>
           <div class="collision-achievement-grid" id="collision-achievement-grid" aria-live="polite"></div>
         </section>
+        <section class="atc-game info-card" aria-labelledby="atc-game-title">
+          <div class="collision-game-heading"><div><span class="eyebrow">AIR TRAFFIC CONTROL</span><h2 id="atc-game-title">ATC simulator</h2><p class="intro-copy">Manage arriving and departing aircraft, issue clearances and keep your airport collision-free.</p></div></div>
+          <div id="atc-game-lobby">
+            <div class="atc-lobby-grid">
+              <label>Pilot name<input id="atc-player-name" type="text" maxlength="24" value="Pilot" autocomplete="nickname"></label>
+              <label>Search airport by name or ICAO<input id="atc-airport-search" type="search" autocomplete="off" placeholder="Try EIDW or Dublin"></label>
+            </div>
+            <div id="atc-airport-results" class="atc-airport-results hidden" role="listbox" aria-label="Airport search results"></div>
+            <p class="atc-selected-airport" id="atc-selected-airport">Choose an airport to begin.</p>
+            <div class="collision-lobby-actions"><button class="primary-button" id="atc-solo-start" type="button">Start singleplayer</button><button class="toolbar-button" id="atc-room-create" type="button">Create private room</button></div>
+            <div class="collision-join-row"><label>Join with room code or invite link<input id="atc-room-code" type="text" maxlength="120" placeholder="Enter a room code or paste an invite link" autocomplete="off" autocapitalize="characters"></label><button class="toolbar-button" id="atc-room-join" type="button">Join room</button></div>
+            <p class="collision-status" id="atc-lobby-status" role="status" aria-live="polite"></p>
+          </div>
+          <div class="atc-session hidden" id="atc-game-session">
+            <div class="collision-session-header"><div><span class="eyebrow" id="atc-mode-label">SINGLEPLAYER</span><h3 id="atc-session-title">ATC simulator</h3></div><div class="atc-session-actions"><strong id="atc-stopwatch" aria-label="Survival time">00:00</strong><button class="toolbar-button" id="atc-game-exit" type="button">Exit game</button></div></div>
+            <div class="collision-room-invite hidden" id="atc-room-invite"><div><span class="eyebrow">PRIVATE ROOM</span><strong id="atc-room-code-display"></strong></div><label>Invite link<input id="atc-invite-link" type="url" readonly aria-label="ATC room invitation link"></label><button class="toolbar-button" id="atc-invite-copy" type="button">Copy link</button></div>
+            <p class="collision-status" id="atc-session-status" role="status" aria-live="polite">Connecting to room…</p>
+            <div class="collision-scoreboard" id="atc-scoreboard" role="list" aria-label="ATC survival standings"></div>
+            <div class="atc-game-arena">
+              <div class="collision-map-stage atc-map-stage" id="atc-map-stage" aria-label="ATC airport simulation map"></div>
+              <aside class="atc-traffic-panel">
+                <div class="atc-traffic-heading"><span class="eyebrow">YOUR TRAFFIC</span><span id="atc-airport-label"></span></div>
+                <div class="atc-traffic-list" id="atc-traffic-list" role="list" aria-label="Active simulated aircraft"></div>
+                <div class="atc-clearances"><span class="eyebrow">CLEARANCES</span><button class="toolbar-button" id="atc-land" type="button">Clear to land</button><button class="toolbar-button" id="atc-takeoff" type="button">Clear for take-off</button><button class="toolbar-button" id="atc-go-around" type="button">Go around</button></div>
+                <p class="atc-clearance-message" id="atc-clearance-message" role="status" aria-live="polite">Select an aircraft to issue a clearance.</p>
+              </aside>
+            </div>
+          </div>
+        </section>
       </section>
 
       <section class="page-view" id="focus-page">

@@ -698,6 +698,62 @@ app.post("/api/games/collision/rooms/:roomId/leave", (request, response) => {
   }
 });
 
+app.post("/api/games/atc/solo", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.createAtcSolo(request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Creating an ATC game");
+  }
+});
+
+app.post("/api/games/atc/rooms", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.status(201).json(collisionRooms.createAtcRoomSession(request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Creating an ATC room");
+  }
+});
+
+app.post("/api/games/atc/rooms/:roomId/join", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.joinAtcRoom(request.params.roomId, request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Joining an ATC room");
+  }
+});
+
+app.get("/api/games/atc/rooms/:roomId", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.getAtcRoomState(request.params.roomId, gameRoomToken(request)));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Reading an ATC room");
+  }
+});
+
+app.post("/api/games/atc/rooms/:roomId/clearance", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.issueAtcClearance(
+      request.params.roomId, gameRoomToken(request), request.body || {}
+    ));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Issuing an ATC clearance");
+  }
+});
+
+app.post("/api/games/atc/rooms/:roomId/leave", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json({ left: collisionRooms.leaveAtcRoom(request.params.roomId, gameRoomToken(request)) });
+  } catch (error) {
+    return gameRoomFailure(response, error, "Leaving an ATC room");
+  }
+});
+
 function parseCsv(text) {
   const rows = [];
   let row = [];

@@ -12,6 +12,13 @@ const aircraftBoundary = 18;
 const aircraftSpeed = 230;
 const aircraftAcceleration = 1800;
 const collisionRadius = 76;
+const atcWorldSize = 1000;
+const atcWorldSpanMeters = 30_000;
+const atcAircraftSpeed = 14;
+const atcCollisionRadius = 30;
+const atcCollisionAltitudeSeparationFt = 900;
+const atcMaxAircraft = 10;
+const atcRooms = new Map();
 const colorOptions = [
   { value: "#8da8ff", label: "Blue" },
   { value: "#d9ad7c", label: "Sand" },
@@ -66,12 +73,12 @@ function makeRoomCode() {
   do {
     const bytes = randomBytes(roomCodeLength);
     code = Array.from(bytes, (byte) => roomCodes[byte % roomCodes.length]).join("");
-  } while (rooms.has(code));
+  } while (rooms.has(code) || atcRooms.has(code));
   return code;
 }
 
 function makeRoom(mode, origin) {
-  if (rooms.size >= maxActiveRooms) {
+  if (rooms.size + atcRooms.size >= maxActiveRooms) {
     throw new GameRoomError(503, "rooms_busy", "The game room service is busy. Please retry shortly.");
   }
   const code = mode === "multiplayer" ? makeRoomCode() : "";
@@ -338,12 +345,419 @@ function simulateRoom(room, deltaSeconds) {
   room.activeCollisions = activeCollisions;
 }
 
+function normalizeAtcAirport(value) {
+  const icao = typeof value?.icao === "string" ? value.icao.trim().toUpperCase() : "";
+  const name = typeof value?.name === "string" ? value.name.trim().slice(0, 120) : "";
+  const country = typeof value?.country === "string" ? value.country.trim().slice(0, 100) : "";
+  const latitude = value?.lat;
+  const longitude = value?.lon;
+  if (!/^[A-Z0-9]{4}$/.test(icao) || !name ||
+      typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -84.8 || latitude > 84.8 ||
+      typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    throw new GameRoomError(400, "invalid_airport", "Choose a valid airport with an ICAO code.");
+  }
+  return { icao, name, country, lat: latitude, lon: longitude };
+}
+
+function makeAtcRoom(mode) {
+  if (rooms.size + atcRooms.size >= maxActiveRooms) {
+    throw new GameRoomError(503, "rooms_busy", "The game room service is busy. Please retry shortly.");
+  }
+  const code = mode === "multiplayer" ? makeRoomCode() : "";
+  const id = code || randomUUID();
+  const now = Date.now();
+  const room = {
+    id,
+    code,
+    mode,
+    phase: mode === "solo" ? "playing" : "lobby",
+    createdAt: now,
+    startedAt: mode === "solo" ? now : null,
+    startAt: mode === "solo" ? now : null,
+    winnerId: null,
+    revision: 0,
+    players: new Map(),
+    tokens: new Map()
+  };
+  atcRooms.set(id, room);
+  return room;
+}
+
+function addAtcPlayer(room, name, airport) {
+  const id = randomUUID();
+  const token = randomBytes(32).toString("hex");
+  const now = Date.now();
+  const player = {
+    id,
+    name,
+    airport,
+    alive: true,
+    score: 0,
+    survivalMs: 0,
+    aircraft: [],
+    aircraftCounter: 0,
+    nextAircraftAt: null,
+    lastSeenAt: now,
+    collision: null
+  };
+  room.players.set(id, player);
+  room.tokens.set(hashToken(token), id);
+  return { player, token };
+}
+
+function atcDirection(heading) {
+  const radians = heading * Math.PI / 180;
+  return { x: Math.sin(radians), y: -Math.cos(radians) };
+}
+
+function airportRunwayHeading(icao) {
+  const value = [...icao].reduce((sum, character) => sum + character.charCodeAt(0), 0);
+  return [0, 90, 180, 270][value % 4];
+}
+
+function spawnAtcAircraft(player, type, now) {
+  const index = player.aircraftCounter++;
+  const id = randomUUID();
+  const callsignPrefixes = ["AER", "SKY", "NTH", "JET", "AMX", "VLY"];
+  const callsign = `${callsignPrefixes[index % callsignPrefixes.length]}${String(index + 21).padStart(3, "0")}`;
+  const runwayHeading = airportRunwayHeading(player.airport.icao);
+  if (type === "arrival") {
+    const slot = Math.floor(index / 2) % 4;
+    const holdHeading = [0, 90, 180, 270][slot];
+    const direction = atcDirection(holdHeading);
+    const holdCenter = {
+      x: atcWorldSize / 2 + direction.x * 260,
+      y: atcWorldSize / 2 + direction.y * 260
+    };
+    const orbitAngle = index * 1.7;
+    player.aircraft.push({
+      id, callsign, type, phase: "holding", x: holdCenter.x + Math.cos(orbitAngle) * 26,
+      y: holdCenter.y + Math.sin(orbitAngle) * 26, altitude: 4_500 + Math.floor(index / 8) * 1_200,
+      heading: (holdHeading + 90) % 360, holdCenter, holdRadius: 26, orbitAngle,
+      runwayHeading, createdAt: now
+    });
+    return;
+  }
+  const direction = atcDirection(runwayHeading);
+  const queueIndex = player.aircraft.filter((aircraft) => aircraft.type === "departure").length;
+  const queueDistance = 32 + queueIndex * 58;
+  player.aircraft.push({
+    id, callsign, type, phase: "waiting",
+    x: atcWorldSize / 2 - direction.x * queueDistance,
+    y: atcWorldSize / 2 - direction.y * queueDistance,
+    altitude: 0, heading: runwayHeading, runwayHeading, createdAt: now
+  });
+}
+
+function startAtcRoom(room, now) {
+  room.phase = "playing";
+  room.startedAt = room.startAt || now;
+  for (const player of room.players.values()) initializeAtcPlayer(player, room.startedAt);
+  room.revision += 1;
+}
+
+function atcStateFor(room, playerId) {
+  const you = room.players.get(playerId);
+  const now = Date.now();
+  const players = [...room.players.values()].map((player) => ({
+    id: player.id,
+    name: player.name,
+    airport: { icao: player.airport.icao, name: player.airport.name },
+    alive: player.alive,
+    score: player.score,
+    survivalMs: room.phase === "playing" && player.alive && room.startedAt
+      ? Math.max(0, now - room.startedAt)
+      : player.survivalMs
+  }));
+  return {
+    roomId: room.id,
+    roomCode: room.code,
+    mode: room.mode,
+    phase: room.phase,
+    startAt: room.startAt,
+    startedAt: room.startedAt,
+    revision: room.revision,
+    winnerId: room.winnerId,
+    you: playerId,
+    airport: you.airport,
+    alive: you.alive,
+    score: you.score,
+    survivalMs: room.phase === "playing" && you.alive && room.startedAt
+      ? Math.max(0, now - room.startedAt)
+      : you.survivalMs,
+    collision: you.collision,
+    traffic: you.aircraft.map((aircraft) => ({ ...aircraft })),
+    players,
+    maxPlayers
+  };
+}
+
+function atcSessionFor(room, player, token) {
+  return { token, state: atcStateFor(room, player.id) };
+}
+
+function initializeAtcPlayer(player, startAt) {
+  player.alive = true;
+  player.score = 0;
+  player.survivalMs = 0;
+  player.aircraft = [];
+  player.aircraftCounter = 0;
+  player.collision = null;
+  spawnAtcAircraft(player, "arrival", startAt);
+  spawnAtcAircraft(player, "departure", startAt);
+  player.nextAircraftAt = startAt + 8_000;
+}
+
+function createAtcSolo({ name, airport }) {
+  const normalizedName = normalizeName(name);
+  const normalizedAirport = normalizeAtcAirport(airport);
+  const room = makeAtcRoom("solo");
+  const session = addAtcPlayer(room, normalizedName, normalizedAirport);
+  initializeAtcPlayer(session.player, room.startedAt);
+  return atcSessionFor(room, session.player, session.token);
+}
+
+function createAtcRoomSession({ name, airport }) {
+  const normalizedName = normalizeName(name);
+  const normalizedAirport = normalizeAtcAirport(airport);
+  const room = makeAtcRoom("multiplayer");
+  const session = addAtcPlayer(room, normalizedName, normalizedAirport);
+  return atcSessionFor(room, session.player, session.token);
+}
+
+function joinAtcRoom(codeValue, { name, airport }) {
+  const code = typeof codeValue === "string" ? codeValue.trim().toUpperCase() : "";
+  if (!new RegExp(`^[${roomCodes}]{${roomCodeLength}}$`).test(code)) {
+    throw new GameRoomError(400, "invalid_room_code", "Enter a valid six-character room code.");
+  }
+  const room = atcRooms.get(code);
+  if (!room || room.mode !== "multiplayer") {
+    throw new GameRoomError(404, "room_not_found", "That ATC room does not exist or has expired.");
+  }
+  if (room.phase === "playing" || room.phase === "complete") {
+    throw new GameRoomError(409, "game_started", "This ATC room has already started.");
+  }
+  if (room.players.size >= maxPlayers) {
+    throw new GameRoomError(409, "room_full", "This ATC room is full.");
+  }
+  const session = addAtcPlayer(room, normalizeName(name), normalizeAtcAirport(airport));
+  if (room.phase === "lobby" && room.players.size >= 2) {
+    room.phase = "countdown";
+    room.startAt = Date.now() + 3_000;
+  }
+  room.revision += 1;
+  return atcSessionFor(room, session.player, session.token);
+}
+
+function findAtcPlayer(roomId, token) {
+  const room = atcRooms.get(roomId);
+  if (!room || typeof token !== "string") return null;
+  const playerId = room.tokens.get(hashToken(token));
+  const player = playerId ? room.players.get(playerId) : null;
+  return player ? { room, player } : null;
+}
+
+function getAtcRoomState(roomId, token) {
+  const session = findAtcPlayer(roomId, token);
+  if (!session) throw new GameRoomError(404, "room_not_found", "That ATC room has expired.");
+  session.player.lastSeenAt = Date.now();
+  return atcStateFor(session.room, session.player.id);
+}
+
+function issueAtcClearance(roomId, token, { aircraftId, clearance } = {}) {
+  const session = findAtcPlayer(roomId, token);
+  if (!session) throw new GameRoomError(404, "room_not_found", "That ATC room has expired.");
+  const { room, player } = session;
+  player.lastSeenAt = Date.now();
+  if (room.phase !== "playing" || !player.alive) {
+    throw new GameRoomError(409, "game_not_active", "Clearances are unavailable outside active play.");
+  }
+  const aircraft = player.aircraft.find((entry) => entry.id === aircraftId);
+  if (!aircraft) throw new GameRoomError(404, "aircraft_not_found", "Select an active aircraft first.");
+  if (clearance === "land" && aircraft.type === "arrival" && aircraft.phase === "holding") {
+    aircraft.phase = "landing";
+    aircraft.target = { x: atcWorldSize / 2, y: atcWorldSize / 2 };
+    aircraft.approachDistance = Math.hypot(aircraft.x - aircraft.target.x, aircraft.y - aircraft.target.y);
+  } else if (clearance === "takeoff" && aircraft.type === "departure" && aircraft.phase === "waiting") {
+    aircraft.phase = "takeoff-roll";
+  } else if (clearance === "go-around" && aircraft.type === "arrival" && aircraft.phase === "landing") {
+    const direction = atcDirection(aircraft.heading);
+    aircraft.phase = "go-around";
+    aircraft.target = {
+      x: atcWorldSize / 2 + direction.x * 360,
+      y: atcWorldSize / 2 + direction.y * 360
+    };
+  } else {
+    throw new GameRoomError(409, "invalid_clearance", "That clearance is not available for the selected aircraft.");
+  }
+  room.revision += 1;
+  return atcStateFor(room, player.id);
+}
+
+function findAtcCollision(aircraft) {
+  for (let firstIndex = 0; firstIndex < aircraft.length; firstIndex += 1) {
+    for (let secondIndex = firstIndex + 1; secondIndex < aircraft.length; secondIndex += 1) {
+      const first = aircraft[firstIndex];
+      const second = aircraft[secondIndex];
+      if (Math.abs(first.altitude - second.altitude) <= atcCollisionAltitudeSeparationFt &&
+          Math.hypot(first.x - second.x, first.y - second.y) <= atcCollisionRadius) {
+        return [first, second];
+      }
+    }
+  }
+  return null;
+}
+
+function selectAtcWinner(players) {
+  const survivors = players.filter((player) => player.alive);
+  return survivors.length === 1
+    ? survivors[0].id
+    : [...players].sort((first, second) => second.survivalMs - first.survivalMs)[0]?.id || null;
+}
+
+function moveAtcAircraft(aircraft, player, deltaSeconds) {
+  const moveToward = (target, speed) => {
+    const dx = target.x - aircraft.x;
+    const dy = target.y - aircraft.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance <= speed * deltaSeconds) {
+      aircraft.x = target.x;
+      aircraft.y = target.y;
+      return true;
+    }
+    aircraft.x += dx / distance * speed * deltaSeconds;
+    aircraft.y += dy / distance * speed * deltaSeconds;
+    aircraft.heading = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360;
+    return false;
+  };
+
+  if (aircraft.phase === "holding") {
+    aircraft.orbitAngle += 0.22 * deltaSeconds;
+    aircraft.x = aircraft.holdCenter.x + Math.cos(aircraft.orbitAngle) * aircraft.holdRadius;
+    aircraft.y = aircraft.holdCenter.y + Math.sin(aircraft.orbitAngle) * aircraft.holdRadius;
+    aircraft.heading = (aircraft.orbitAngle * 180 / Math.PI + 90 + 360) % 360;
+  } else if (aircraft.phase === "landing") {
+    const landed = moveToward(aircraft.target, atcAircraftSpeed);
+    const remaining = Math.hypot(aircraft.x - aircraft.target.x, aircraft.y - aircraft.target.y);
+    aircraft.altitude = Math.min(aircraft.altitude, remaining * 18);
+    if (landed || remaining < 5) {
+      player.score += 1;
+      return false;
+    }
+  } else if (aircraft.phase === "go-around") {
+    const complete = moveToward(aircraft.target, atcAircraftSpeed * 1.15);
+    aircraft.altitude = Math.min(5_000, aircraft.altitude + 450 * deltaSeconds);
+    if (complete) {
+      const direction = atcDirection(aircraft.heading);
+      aircraft.holdCenter = {
+        x: atcWorldSize / 2 + direction.x * 260,
+        y: atcWorldSize / 2 + direction.y * 260
+      };
+      aircraft.holdRadius = 26;
+      aircraft.orbitAngle = Math.atan2(aircraft.y - aircraft.holdCenter.y, aircraft.x - aircraft.holdCenter.x);
+      aircraft.phase = "holding";
+    }
+  } else if (aircraft.phase === "takeoff-roll") {
+    const direction = atcDirection(aircraft.runwayHeading);
+    const runwayCenter = { x: atcWorldSize / 2, y: atcWorldSize / 2 };
+    if (moveToward(runwayCenter, atcAircraftSpeed * 1.6)) aircraft.phase = "departure";
+    aircraft.heading = aircraft.runwayHeading;
+    aircraft.direction = direction;
+  } else if (aircraft.phase === "departure") {
+    const direction = aircraft.direction || atcDirection(aircraft.runwayHeading);
+    aircraft.x += direction.x * atcAircraftSpeed * deltaSeconds;
+    aircraft.y += direction.y * atcAircraftSpeed * deltaSeconds;
+    aircraft.altitude = Math.min(10_000, aircraft.altitude + 600 * deltaSeconds);
+    if (Math.hypot(aircraft.x - atcWorldSize / 2, aircraft.y - atcWorldSize / 2) > 330) {
+      player.score += 1;
+      return false;
+    }
+  }
+  return true;
+}
+
+function finishAtcRoom(room) {
+  const players = [...room.players.values()];
+  for (const player of players) {
+    if (player.alive && room.startedAt) player.survivalMs = Math.max(0, Date.now() - room.startedAt);
+  }
+  room.phase = "complete";
+  room.winnerId = selectAtcWinner(players);
+  room.revision += 1;
+}
+
+function simulateAtcRoom(room, now, deltaSeconds) {
+  for (const player of [...room.players.values()]) {
+    if (now - player.lastSeenAt > disconnectTimeoutMs) {
+      room.tokens.forEach((playerId, tokenHash) => {
+        if (playerId === player.id) room.tokens.delete(tokenHash);
+      });
+      room.players.delete(player.id);
+    }
+  }
+  if (!room.players.size) {
+    atcRooms.delete(room.id);
+    return;
+  }
+  if (room.phase === "countdown" && room.players.size < 2) {
+    room.phase = "lobby";
+    room.startAt = null;
+    room.revision += 1;
+  } else if (room.phase === "countdown" && now >= room.startAt) {
+    startAtcRoom(room, now);
+  }
+  if (room.phase !== "playing") return;
+
+  room.revision += 1;
+  for (const player of room.players.values()) {
+    if (!player.alive) continue;
+    player.survivalMs = Math.max(0, now - room.startedAt);
+    player.aircraft = player.aircraft.filter((aircraft) => moveAtcAircraft(aircraft, player, deltaSeconds));
+    if (now >= player.nextAircraftAt && player.aircraft.length < atcMaxAircraft) {
+      spawnAtcAircraft(player, player.aircraftCounter % 2 === 0 ? "arrival" : "departure", now);
+      player.nextAircraftAt = now + Math.max(5_000, 8_000 - Math.floor(player.score / 3) * 500);
+    }
+    const collision = findAtcCollision(player.aircraft);
+    if (collision) {
+      player.alive = false;
+      player.survivalMs = Math.max(0, now - room.startedAt);
+      player.collision = { aircraft: collision.map((aircraft) => aircraft.callsign) };
+    }
+  }
+  if (room.mode === "multiplayer" && [...room.players.values()].filter((player) => player.alive).length <= 1) {
+    finishAtcRoom(room);
+  } else if (room.mode === "solo" && [...room.players.values()].every((player) => !player.alive)) {
+    room.phase = "complete";
+    room.revision += 1;
+  }
+}
+
+function leaveAtcRoom(roomId, token) {
+  const session = findAtcPlayer(roomId, token);
+  if (!session) return false;
+  const { room, player } = session;
+  room.players.delete(player.id);
+  room.tokens.delete(hashToken(token));
+  room.revision += 1;
+  if (!room.players.size) {
+    atcRooms.delete(room.id);
+  } else if (room.phase === "countdown" && room.players.size < 2) {
+    room.phase = "lobby";
+    room.startAt = null;
+  } else if (room.phase === "playing" && room.mode === "multiplayer" &&
+      [...room.players.values()].filter((entry) => entry.alive).length <= 1) {
+    finishAtcRoom(room);
+  }
+  return true;
+}
+
 let lastTickAt = Date.now();
 const simulationTimer = setInterval(() => {
   const now = Date.now();
   const deltaSeconds = Math.min((now - lastTickAt) / 1000, 0.1);
   lastTickAt = now;
   for (const room of rooms.values()) simulateRoom(room, deltaSeconds);
+  for (const room of [...atcRooms.values()]) simulateAtcRoom(room, now, deltaSeconds);
 }, 50);
 simulationTimer.unref();
 
@@ -356,6 +770,14 @@ module.exports = {
   stepRoom,
   getRoomState,
   leaveRoom,
+  createAtcSolo,
+  createAtcRoomSession,
+  joinAtcRoom,
+  getAtcRoomState,
+  issueAtcClearance,
+  leaveAtcRoom,
+  findAtcCollision,
+  selectAtcWinner,
   maxPlayers,
   maxActiveRooms
 };

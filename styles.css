@@ -939,3 +939,54 @@ body.collision-game-active .plane-marker,body.collision-game-active .replay-airc
 @media(prefers-reduced-motion:reduce){
   .collision-score-feedback{transition:none}
 }
+.atc-lobby-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:17px}
+.atc-lobby-grid label{display:grid;gap:7px;min-width:0;color:var(--muted);font-size:10px}
+.atc-lobby-grid input{width:100%;min-width:0;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--text);font-size:12px}
+.atc-airport-results{display:grid;max-height:230px;overflow:auto;margin-top:8px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.atc-airport-results button{min-width:0;padding:10px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:11px Manrope,sans-serif;text-align:left;cursor:pointer}
+.atc-airport-results button:last-child{border-bottom:0}
+.atc-airport-results button:hover,.atc-airport-results button:focus-visible{background:var(--accent-soft);outline:none}
+.atc-selected-airport{min-height:17px;margin:10px 0 0;color:var(--muted);font-size:10px}
+.atc-session-actions{display:flex;align-items:center;gap:10px}
+#atc-stopwatch{min-width:62px;color:var(--accent);font:600 14px var(--mono);text-align:center}
+.atc-game-arena{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,270px);align-items:stretch;gap:12px}
+.atc-map-stage #map{position:absolute;inset:0;width:100%;height:100%}
+body.atc-game-active .plane-marker,body.atc-game-active .replay-aircraft-marker,body.atc-game-active .iss-marker{display:none!important}
+body.atc-game-active .airport-marker{display:none!important}
+.atc-traffic-panel{min-width:0;display:flex;flex-direction:column;gap:11px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.atc-traffic-heading{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.atc-traffic-heading>span:last-child{overflow:hidden;color:var(--muted);font:10px var(--mono);text-overflow:ellipsis;white-space:nowrap}
+.atc-traffic-list{display:grid;align-content:start;gap:6px;max-height:280px;overflow:auto}
+.atc-traffic-empty{padding:12px 8px;color:var(--muted);font-size:10px;line-height:1.5;text-align:center}
+.atc-traffic-row{width:100%;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);text-align:left;cursor:pointer;transition:border-color .18s ease,background-color .18s ease}
+.atc-traffic-row.selected{border-color:var(--accent);background:var(--accent-soft)}
+.atc-traffic-row>span:first-child{display:grid;gap:4px;min-width:0}
+.atc-traffic-row strong{overflow:hidden;font:600 10px var(--mono);text-overflow:ellipsis}
+.atc-traffic-row small{overflow:hidden;color:var(--muted);font-size:9px;text-overflow:ellipsis;white-space:nowrap}
+.atc-traffic-row>span:last-child{color:var(--muted);font:9px var(--mono);text-align:right}
+.atc-clearances{display:grid;gap:6px;margin-top:auto}
+.atc-clearances>span{margin-bottom:2px}
+.atc-clearances button{justify-content:center}
+.atc-clearances button:disabled{opacity:.45;cursor:not-allowed}
+.atc-clearance-message{min-height:30px;margin:0;color:var(--muted);font-size:9px;line-height:1.5}
+.atc-aircraft-marker{position:relative;width:32px;height:32px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent),transparent 35%);border-radius:50%;background:var(--panel);color:var(--accent);filter:drop-shadow(0 2px 5px #0006);cursor:pointer;transition:border-color .15s ease,background-color .15s ease}
+.atc-aircraft-marker.selected{border:2px solid var(--accent);background:var(--accent-soft)}
+.atc-aircraft-marker svg{width:21px;height:21px;fill:currentColor;pointer-events:none}
+.atc-aircraft-callsign{position:absolute;top:35px;left:50%;padding:2px 5px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);font:8px var(--mono);white-space:nowrap;pointer-events:none;transform:translateX(-50%)}
+@media(max-width:760px){
+  .atc-game-arena{grid-template-columns:1fr}
+  .atc-traffic-panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,.75fr);align-items:start}
+  .atc-traffic-heading{grid-column:1/-1}
+  .atc-traffic-list{max-height:190px}
+}
+@media(max-width:540px){
+  .atc-lobby-grid{grid-template-columns:1fr}
+  .atc-session-actions{gap:6px}
+  #atc-stopwatch{min-width:52px;font-size:12px}
+  .atc-traffic-panel{grid-template-columns:1fr}
+  .atc-traffic-heading{grid-column:auto}
+  .atc-traffic-list{max-height:150px}
+}
+@media(prefers-reduced-motion:reduce){
+  .atc-traffic-row,.atc-aircraft-marker{transition:none}
+}

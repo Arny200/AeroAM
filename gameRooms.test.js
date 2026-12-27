@@ -5,6 +5,8 @@ const assert = require("node:assert/strict");
 const rooms = require("./gameRooms");
 
 const origin = { lat: 51.8985, lon: -8.4756 };
+const corkAirport = { icao: "EICK", name: "Cork Airport", country: "Ireland", lat: 51.849, lon: -8.491 };
+const heathrowAirport = { icao: "EGLL", name: "London Heathrow Airport", country: "United Kingdom", lat: 51.47, lon: -0.4543 };
 
 test("private rooms receive unique codes and expose no player tokens", () => {
   const first = rooms.createRoom({ name: "Aero", color: "#8da8ff", origin });
@@ -86,4 +88,90 @@ test("server applies validated input and removes rooms when their players leave"
   } finally {
     if (!left) rooms.leaveRoom(session.state.roomId, session.token);
   }
+});
+
+test("ATC singleplayer validates an airport and applies landing, go-around, and take-off clearances", () => {
+  const session = rooms.createAtcSolo({ name: "Controller", airport: corkAirport });
+  try {
+    assert.equal(session.state.phase, "playing");
+    assert.equal(session.state.airport.icao, "EICK");
+    assert.deepEqual(session.state.traffic.map((aircraft) => aircraft.type).sort(), ["arrival", "departure"]);
+    assert.equal(JSON.stringify(session.state).includes(session.token), false);
+    assert.throws(
+      () => rooms.getAtcRoomState(session.state.roomId, "0".repeat(64)),
+      { code: "room_not_found" }
+    );
+
+    const arrival = session.state.traffic.find((aircraft) => aircraft.type === "arrival");
+    let state = rooms.issueAtcClearance(session.state.roomId, session.token, {
+      aircraftId: arrival.id, clearance: "land"
+    });
+    assert.equal(state.traffic.find((aircraft) => aircraft.id === arrival.id).phase, "landing");
+    state = rooms.issueAtcClearance(session.state.roomId, session.token, {
+      aircraftId: arrival.id, clearance: "go-around"
+    });
+    assert.equal(state.traffic.find((aircraft) => aircraft.id === arrival.id).phase, "go-around");
+
+    const departure = state.traffic.find((aircraft) => aircraft.type === "departure");
+    state = rooms.issueAtcClearance(session.state.roomId, session.token, {
+      aircraftId: departure.id, clearance: "takeoff"
+    });
+    assert.equal(state.traffic.find((aircraft) => aircraft.id === departure.id).phase, "takeoff-roll");
+    assert.throws(
+      () => rooms.createAtcSolo({ name: "Invalid", airport: { ...corkAirport, icao: "XXX" } }),
+      { code: "invalid_airport" }
+    );
+  } finally {
+    rooms.leaveAtcRoom(session.state.roomId, session.token);
+  }
+});
+
+test("ATC private rooms start together and keep each pilot's airport traffic separate", async () => {
+  const host = rooms.createAtcRoomSession({ name: "Host", airport: corkAirport });
+  let guest;
+  try {
+    assert.match(host.state.roomCode, /^[A-HJ-NP-Z2-9]{6}$/);
+    guest = rooms.joinAtcRoom(host.state.roomCode, { name: "Guest", airport: heathrowAirport });
+    assert.equal(host.state.phase, "lobby");
+    assert.equal(guest.state.phase, "countdown");
+    assert.equal(host.state.traffic.length, 0);
+
+    await new Promise((resolve) => setTimeout(resolve, 3_200));
+    const hostState = rooms.getAtcRoomState(host.state.roomId, host.token);
+    const guestState = rooms.getAtcRoomState(guest.state.roomId, guest.token);
+    assert.equal(hostState.phase, "playing");
+    assert.equal(guestState.phase, "playing");
+    assert.equal(hostState.airport.icao, "EICK");
+    assert.equal(guestState.airport.icao, "EGLL");
+    assert.equal(hostState.traffic.length, 2);
+    assert.equal(guestState.traffic.length, 2);
+    assert.equal(hostState.players.length, 2);
+  } finally {
+    if (guest) rooms.leaveAtcRoom(guest.state.roomId, guest.token);
+    rooms.leaveAtcRoom(host.state.roomId, host.token);
+  }
+});
+
+test("ATC collision detection respects horizontal and vertical separation", () => {
+  const traffic = [
+    { callsign: "AER021", x: 500, y: 500, altitude: 4_000 },
+    { callsign: "SKY022", x: 520, y: 510, altitude: 4_500 }
+  ];
+  assert.equal(rooms.findAtcCollision(traffic)?.map((aircraft) => aircraft.callsign).join(","), "AER021,SKY022");
+  traffic[1].altitude = 5_200;
+  assert.equal(rooms.findAtcCollision(traffic), null);
+  traffic[1].altitude = 4_500;
+  traffic[1].x = 540;
+  assert.equal(rooms.findAtcCollision(traffic), null);
+});
+
+test("ATC awards the room to the last survivor or the longest-surviving pilot", () => {
+  assert.equal(rooms.selectAtcWinner([
+    { id: "host", alive: false, survivalMs: 12_000 },
+    { id: "guest", alive: true, survivalMs: 12_000 }
+  ]), "guest");
+  assert.equal(rooms.selectAtcWinner([
+    { id: "host", alive: false, survivalMs: 19_000 },
+    { id: "guest", alive: false, survivalMs: 22_000 }
+  ]), "guest");
 });
