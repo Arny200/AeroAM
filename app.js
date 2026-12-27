@@ -43,6 +43,22 @@
   const flightGame = { status: "ready", score: 0, y: 0, velocity: 0, pipes: [], width: 0, height: 0, lastTimestamp: 0 };
   const aircraftIconPath = "M21.5 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13.5 19v-5.5z";
   const flightGamePlanePath = new Path2D(aircraftIconPath);
+  const collisionAchievementKey = "aeroam-collision-achievements-v1";
+  const collisionAchievementDefinitions = [
+    { id: "first-flight", title: "First flight", detail: "Join your first aircraft collision game." },
+    { id: "first-impact", title: "First impact", detail: "Score your first collision point." },
+    { id: "ten-points", title: "Ace pilot", detail: "Reach 10 points in one game." }
+  ];
+  let collisionAchievementsUnlocked = new Set(readLocalList(collisionAchievementKey)
+    .filter((id) => collisionAchievementDefinitions.some((achievement) => achievement.id === id)));
+  let collisionSession = null;
+  let collisionPollTimer;
+  let collisionPollBackoff = 0;
+  let collisionMapHome;
+  let collisionMapPreviousCamera;
+  let collisionLastScore = 0;
+  const collisionMarkers = new Map();
+  const collisionHeldDirections = new Set();
   let currentQuizMode = "icao";
   let quizPendingScores = [];
   let weatherData = null;
@@ -95,6 +111,7 @@
   let sharedFlightHandled = false;
   const sharedFlightQuery = new URLSearchParams(location.search);
   const sharedFlightIcao = sharedFlightQuery.get("flight")?.trim().toUpperCase() || "";
+  const collisionInviteCode = sharedFlightQuery.get("collisionRoom")?.trim().toUpperCase() || "";
   const sharedFlightLat = Number(sharedFlightQuery.get("lat"));
   const sharedFlightLon = Number(sharedFlightQuery.get("lon"));
   const sharedFlightCenter = sharedFlightQuery.has("lat") && sharedFlightQuery.has("lon") &&
@@ -674,12 +691,13 @@
   }
 
   function scheduleAircraftRefresh() {
+    if (collisionSession) return;
     clearTimeout(refreshDebounceTimer);
     refreshDebounceTimer = setTimeout(refreshAircraft, 400);
   }
 
   async function refreshAircraft() {
-    if (!map) return;
+    if (!map || collisionSession) return;
     if (Date.now() < nextAircraftRefreshAt) return;
     const minimumInterval = 3_000 - (Date.now() - lastAircraftRefreshAt);
     if (minimumInterval > 0) {
@@ -806,7 +824,7 @@
   }
 
   function renderAircraft() {
-    if (!map) return;
+    if (!map || collisionSession) return;
     const visibleAircraft = getFilteredAircraft();
     const liveIcaos = new Set(visibleAircraft.map((flight) => flight.icao));
     for (const [icao, marker] of markers) {
@@ -888,6 +906,13 @@
     }
     updateAircraftTrail();
     if (replayActiveIcao) setReplayRoute(aircraftTrail[replayActiveIcao] || []);
+    if (collisionSession) setCollisionMapLayers(true);
+  }
+  function setCollisionMapLayers(hidden) {
+    if (!map) return;
+    for (const layerId of ["aircraft-trail-line", "replay-route-line"]) {
+      if (map.getLayer(layerId)) map.setLayoutProperty(layerId, "visibility", hidden ? "none" : "visible");
+    }
   }
   function trailFeatures(points) {
     const segments = [];
@@ -2061,6 +2086,347 @@
     queueFlightGameFrame();
   }
 
+  async function collisionApi(path, { method = "GET", token = "", body, keepalive = false } = {}) {
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(path, {
+      method,
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...(keepalive ? { keepalive: true } : {}),
+      cache: "no-store"
+    });
+    let result;
+    try {
+      result = await response.json();
+    } catch (error) {
+      throw new Error(`Game service returned an invalid response (HTTP ${response.status}).`);
+    }
+    if (!response.ok) {
+      const failure = new Error(result.error?.message || `Game service returned HTTP ${response.status}.`);
+      failure.code = result.error?.code;
+      failure.availableColors = result.error?.availableColors;
+      throw failure;
+    }
+    return result;
+  }
+
+  function collisionOrigin() {
+    return {
+      lat: Math.max(-84.8, Math.min(84.8, Number(settings.location.lat))),
+      lon: Number(settings.location.lon)
+    };
+  }
+
+  function setCollisionLobbyStatus(message, isError = false) {
+    const status = $("collision-lobby-status");
+    status.textContent = message;
+    status.classList.toggle("error", isError);
+  }
+
+  function setCollisionSessionStatus(message) {
+    const status = $("collision-session-status");
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  function updateCollisionColorOptions(availableColors) {
+    const available = new Set((availableColors || []).map((color) => color.value));
+    const select = $("collision-aircraft-color");
+    for (const option of select.options) option.disabled = Boolean(availableColors) && !available.has(option.value);
+    if (select.selectedOptions[0]?.disabled) {
+      const firstAvailable = [...select.options].find((option) => !option.disabled);
+      if (firstAvailable) select.value = firstAvailable.value;
+    }
+  }
+
+  function unlockCollisionAchievement(id) {
+    if (collisionAchievementsUnlocked.has(id)) return;
+    collisionAchievementsUnlocked.add(id);
+    writeLocalList(collisionAchievementKey, [...collisionAchievementsUnlocked]);
+    renderCollisionAchievements();
+  }
+
+  function renderCollisionAchievements() {
+    $("collision-achievement-grid").replaceChildren(...collisionAchievementDefinitions.map((achievement) => {
+      const unlocked = collisionAchievementsUnlocked.has(achievement.id);
+      const card = el("article", `collision-achievement${unlocked ? " unlocked" : ""}`);
+      card.append(el("span", "collision-achievement-mark", unlocked ? "✓" : "·"));
+      const content = el("div", "collision-achievement-copy");
+      content.append(el("strong", "", achievement.title), el("span", "", achievement.detail));
+      card.append(content);
+      return card;
+    }));
+  }
+
+  function collisionCoordinates(origin, x, y) {
+    const spanMeters = 12_000;
+    const latitude = origin.lat + (500 - y) * spanMeters / 1000 / 111_320;
+    const longitudeScale = Math.max(0.08, Math.cos(origin.lat * Math.PI / 180));
+    const longitude = origin.lon + (x - 500) * spanMeters / 1000 / (111_320 * longitudeScale);
+    return [longitude, latitude];
+  }
+
+  function mountCollisionMap(origin) {
+    if (!map || !window.maplibregl) throw new Error("The live map is still loading. Try again in a moment.");
+    const mapElement = $("map");
+    if (mapElement.parentElement !== $("collision-map-stage")) {
+      collisionMapHome = mapElement.parentElement;
+      const center = map.getCenter();
+      collisionMapPreviousCamera = {
+        center: [center.lng, center.lat],
+        zoom: map.getZoom(),
+        bearing: map.getBearing(),
+        pitch: map.getPitch()
+      };
+    }
+    requestController?.abort();
+    clearTimeout(refreshDebounceTimer);
+    document.body.classList.add("collision-game-active");
+    map.keyboard.disable();
+    setCollisionMapLayers(true);
+    $("collision-map-stage").append(mapElement);
+    requestAnimationFrame(() => {
+      if (!collisionSession) return;
+      map.resize();
+      map.flyTo({ center: [origin.lon, origin.lat], zoom: 11.8, duration: 750 });
+    });
+  }
+
+  function restoreCollisionMap() {
+    removeCollisionMarkers();
+    document.body.classList.remove("collision-game-active");
+    if (collisionMapHome && $("map").parentElement !== collisionMapHome) collisionMapHome.append($("map"));
+    const previousCamera = collisionMapPreviousCamera;
+    collisionMapPreviousCamera = null;
+    requestAnimationFrame(() => {
+      if (!map || collisionSession || $("map").parentElement === $("collision-map-stage")) return;
+      map.resize();
+      if (previousCamera) map.jumpTo(previousCamera);
+      map.keyboard.enable();
+      setCollisionMapLayers(false);
+      renderAirportMarkers();
+      renderAircraft();
+      refreshAircraft();
+    });
+  }
+
+  function renderCollisionAircraft(state) {
+    if (!map || !window.maplibregl) return;
+    const livePlayers = new Set(state.players.map((player) => player.id));
+    for (const [id, marker] of collisionMarkers) {
+      if (!livePlayers.has(id)) {
+        marker.remove();
+        collisionMarkers.delete(id);
+      }
+    }
+    for (const player of state.players) {
+      let marker = collisionMarkers.get(player.id);
+      if (!marker) {
+        const element = el("div", "collision-map-marker");
+        element.setAttribute("role", "img");
+        const isYou = player.id === state.you;
+        element.setAttribute("aria-label", `${player.name}${isYou ? ", you" : ""}, score ${player.score}`);
+        const icon = el("span", "collision-map-icon");
+        icon.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${aircraftIconPath}"/></svg>`;
+        element.append(icon, el("span", "collision-map-name", isYou ? "You" : player.name));
+        marker = new maplibregl.Marker({ element, anchor: "center", rotationAlignment: "map" })
+          .setLngLat(collisionCoordinates(state.origin, player.x, player.y)).addTo(map);
+        marker.getElement().style.transition = "transform 140ms linear";
+        collisionMarkers.set(player.id, marker);
+      }
+      const element = marker.getElement();
+      element.style.setProperty("--aircraft-color", player.color);
+      element.setAttribute("aria-label", `${player.name}${player.id === state.you ? ", you" : ""}, score ${player.score}`);
+      marker.setLngLat(collisionCoordinates(state.origin, player.x, player.y));
+      marker.setRotation(player.heading);
+    }
+  }
+
+  function renderCollisionState(state) {
+    if (!collisionSession || state.roomId !== collisionSession.roomId) return;
+    collisionSession.state = state;
+    const players = state.players;
+    const you = players.find((player) => player.id === state.you);
+    if (!you) {
+      endCollisionGame("Your pilot has left the room. Start or join another game.");
+      return;
+    }
+    if (you.score > collisionLastScore) {
+      unlockCollisionAchievement("first-impact");
+      if (you.score >= 10) unlockCollisionAchievement("ten-points");
+    }
+    collisionLastScore = you.score;
+    $("collision-scoreboard").replaceChildren(...[...players]
+      .sort((first, second) => second.score - first.score || first.name.localeCompare(second.name))
+      .map((player) => {
+        const row = el("div", `collision-score-row${player.id === state.you ? " you" : ""}`);
+        row.setAttribute("role", "listitem");
+        const identity = el("span", "collision-score-identity");
+        const swatch = el("span", "collision-score-swatch");
+        swatch.style.backgroundColor = player.color;
+        identity.append(swatch, el("span", "", player.id === state.you ? `${player.name} · You` : player.name));
+        if (player.isAI) identity.append(el("small", "", "AI"));
+        row.append(identity, el("strong", "collision-score-value", String(player.score)));
+        return row;
+      }));
+    setCollisionSessionStatus(state.mode === "solo"
+      ? `You and ${players.filter((player) => player.isAI).length} autopilots · collide to score`
+      : `${players.length} / ${state.maxPlayers} pilots connected`);
+    renderCollisionAircraft(state);
+  }
+
+  function beginCollisionSession(result) {
+    const state = result.state;
+    if (!map) throw new Error("The live map is still loading. Try again in a moment.");
+    collisionSession = {
+      roomId: state.roomId,
+      roomCode: state.roomCode,
+      mode: state.mode,
+      token: result.token,
+      state
+    };
+    collisionLastScore = 0;
+    collisionAchievementsUnlocked.add("first-flight");
+    writeLocalList(collisionAchievementKey, [...collisionAchievementsUnlocked]);
+    renderCollisionAchievements();
+    $("collision-game-lobby").classList.add("hidden");
+    $("collision-game-session").classList.remove("hidden");
+    $("collision-mode-label").textContent = state.mode === "solo" ? "SINGLEPLAYER · AI" : "MULTIPLAYER · PRIVATE ROOM";
+    $("collision-session-title").textContent = state.mode === "solo" ? "Fly against autopilots" : "Private aircraft room";
+    $("collision-room-invite").classList.toggle("hidden", state.mode !== "multiplayer");
+    if (state.roomCode) {
+      $("collision-room-code-display").textContent = state.roomCode;
+      const invite = new URL(location.href);
+      invite.search = "";
+      invite.searchParams.set("collisionRoom", state.roomCode);
+      invite.hash = "aircraft-collision";
+      $("collision-invite-link").value = invite.toString();
+    }
+    mountCollisionMap(state.origin);
+    renderCollisionState(state);
+    collisionPollBackoff = 0;
+    scheduleCollisionPoll(0);
+  }
+
+  async function startCollisionGame(endpoint) {
+    const buttons = [$("collision-solo-start"), $("collision-room-create"), $("collision-room-join")];
+    if (!map) {
+      setCollisionLobbyStatus("The live map is still loading. Try again in a moment.", true);
+      return;
+    }
+    updateCollisionColorOptions(null);
+    buttons.forEach((button) => { button.disabled = true; });
+    setCollisionLobbyStatus("Connecting to the game server…");
+    try {
+      const body = {
+        name: $("collision-player-name").value.trim(),
+        color: $("collision-aircraft-color").value,
+        origin: collisionOrigin()
+      };
+      const result = await collisionApi(endpoint, { method: "POST", body });
+      beginCollisionSession(result);
+    } catch (error) {
+      if (error.availableColors) updateCollisionColorOptions(error.availableColors);
+      console.error("Could not start the aircraft collision game.", error);
+      setCollisionLobbyStatus(error.message || "The game could not start. Please try again.", true);
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  }
+
+  function roomCodeFromInput(value) {
+    const trimmed = value.trim();
+    let code = trimmed;
+    if (trimmed.includes("://") || trimmed.includes("?")) {
+      try {
+        const invite = new URL(trimmed, location.href);
+        code = invite.searchParams.get("collisionRoom") || "";
+      } catch (error) {
+        throw new Error("Enter a valid room code or invitation link.");
+      }
+    }
+    code = String(code).trim().toUpperCase();
+    if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) throw new Error("Room codes contain six letters or numbers.");
+    return code;
+  }
+
+  function scheduleCollisionPoll(delay = 160) {
+    clearTimeout(collisionPollTimer);
+    if (!collisionSession) return;
+    collisionPollTimer = setTimeout(pollCollisionRoom, delay);
+  }
+
+  function collisionInputVector() {
+    const horizontal = Number(collisionHeldDirections.has("right")) - Number(collisionHeldDirections.has("left"));
+    const vertical = Number(collisionHeldDirections.has("down")) - Number(collisionHeldDirections.has("up"));
+    return { x: horizontal, y: vertical };
+  }
+
+  async function pollCollisionRoom() {
+    if (!collisionSession) return;
+    const session = collisionSession;
+    try {
+      const state = await collisionApi(`/api/games/collision/rooms/${encodeURIComponent(session.roomId)}/step`, {
+        method: "POST",
+        token: session.token,
+        body: { input: collisionInputVector() }
+      });
+      if (collisionSession !== session) return;
+      collisionPollBackoff = 0;
+      renderCollisionState(state);
+      scheduleCollisionPoll();
+    } catch (error) {
+      if (collisionSession !== session) return;
+      if (error.code === "room_not_found" || error.code === "game_session_invalid") {
+        endCollisionGame(error.message);
+        return;
+      }
+      console.error("Aircraft collision game connection was interrupted.", error);
+      setCollisionSessionStatus("Connection interrupted · reconnecting…");
+      collisionPollBackoff = Math.min(collisionPollBackoff ? collisionPollBackoff * 2 : 500, 5000);
+      scheduleCollisionPoll(collisionPollBackoff);
+    }
+  }
+
+  function removeCollisionMarkers() {
+    for (const marker of collisionMarkers.values()) marker.remove();
+    collisionMarkers.clear();
+  }
+
+  function exitCollisionGame(notifyServer = true, lobbyMessage = "You left the room.") {
+    if (!collisionSession) return;
+    const session = collisionSession;
+    collisionSession = null;
+    clearTimeout(collisionPollTimer);
+    collisionPollTimer = undefined;
+    collisionHeldDirections.clear();
+    if (notifyServer) {
+      collisionApi(`/api/games/collision/rooms/${encodeURIComponent(session.roomId)}/leave`, {
+        method: "POST", token: session.token, body: {}, keepalive: true
+      }).catch((error) => console.error("Could not send the game-room leave notification.", error));
+    }
+    $("collision-game-session").classList.add("hidden");
+    $("collision-game-lobby").classList.remove("hidden");
+    $("collision-room-code").value = "";
+    setCollisionLobbyStatus(lobbyMessage);
+    updateCollisionColorOptions(null);
+    restoreCollisionMap();
+  }
+
+  function endCollisionGame(message) {
+    exitCollisionGame(false, message);
+  }
+
+  function collisionDirectionForKey(code) {
+    return ({
+      ArrowUp: "up", KeyW: "up",
+      ArrowDown: "down", KeyS: "down",
+      ArrowLeft: "left", KeyA: "left",
+      ArrowRight: "right", KeyD: "right"
+    })[code];
+  }
+
   function shuffle(items) {
     const result = [...items];
     for (let index = result.length - 1; index > 0; index -= 1) {
@@ -3225,6 +3591,7 @@
     renderAircraft();
   }
   function setPage(pageId) {
+    if (collisionSession && pageId !== "games-page") exitCollisionGame();
     closeAccount();
     document.body.classList.remove("fullscreen-map-mode");
     document.querySelectorAll(".page-view").forEach((page) => page.classList.toggle("active", page.id === pageId));
@@ -3277,7 +3644,8 @@
     if (pageId === "admin-page") loadAdminAnalytics();
   }
   function applyStartupPage() {
-    const startupPage = settings.startupPage;
+    const startupPage = collisionInviteCode ? "games-page" : settings.startupPage;
+    if (collisionInviteCode) $("collision-room-code").value = collisionInviteCode;
     const pageId = startupPage === "standby" || startupPage === "fullscreen-map" ? "map-page" : startupPage;
     setPage(pageId);
     if (startupPage === "fullscreen-map") document.body.classList.add("fullscreen-map-mode");
@@ -3302,11 +3670,23 @@
   document.addEventListener("contextmenu", (event) => event.preventDefault());
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") { setStandby(false); closeSettings(); closeAccount(); closeDetails(); }
-    if (!$("games-page").classList.contains("active") || !["Space", "ArrowUp", "KeyW"].includes(event.code)) return;
+    if (collisionSession || !$("games-page").classList.contains("active") || !["Space", "ArrowUp", "KeyW"].includes(event.code)) return;
     if (event.target.closest("input,textarea,select,button,[contenteditable=true]")) return;
     event.preventDefault();
     flapFlightGame();
   });
+  document.addEventListener("keydown", (event) => {
+    if (!collisionSession || event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+    const direction = collisionDirectionForKey(event.code);
+    if (!direction) return;
+    event.preventDefault();
+    collisionHeldDirections.add(direction);
+  });
+  document.addEventListener("keyup", (event) => {
+    const direction = collisionDirectionForKey(event.code);
+    if (direction) collisionHeldDirections.delete(direction);
+  });
+  window.addEventListener("blur", () => collisionHeldDirections.clear());
   $("zoom-in").addEventListener("click", () => map?.zoomIn());
   $("zoom-out").addEventListener("click", () => map?.zoomOut());
   $("fullscreen-button").addEventListener("click", toggleMapFullscreen);
@@ -3440,6 +3820,47 @@
   $("radio-player").addEventListener("durationchange", updateRadioControls);
   $("quiz-mode").addEventListener("change", startAirportQuiz);
   $("quiz-next").addEventListener("click", advanceQuiz);
+  $("collision-solo-start").addEventListener("click", () => startCollisionGame("/api/games/collision/solo"));
+  $("collision-room-create").addEventListener("click", () => startCollisionGame("/api/games/collision/rooms"));
+  $("collision-room-join").addEventListener("click", () => {
+    let code;
+    try {
+      code = roomCodeFromInput($("collision-room-code").value);
+    } catch (error) {
+      setCollisionLobbyStatus(error.message, true);
+      return;
+    }
+    startCollisionGame(`/api/games/collision/rooms/${encodeURIComponent(code)}/join`);
+  });
+  $("collision-room-code").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") $("collision-room-join").click();
+  });
+  $("collision-game-exit").addEventListener("click", () => exitCollisionGame());
+  $("collision-invite-copy").addEventListener("click", async () => {
+    const invite = $("collision-invite-link");
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable.");
+      await navigator.clipboard.writeText(invite.value);
+      setCollisionSessionStatus("Invitation link copied.");
+    } catch (error) {
+      invite.focus();
+      invite.select();
+      setCollisionSessionStatus("Invite link selected · copy it to share.");
+    }
+  });
+  document.querySelectorAll("[data-collision-direction]").forEach((button) => {
+    const direction = button.dataset.collisionDirection;
+    button.addEventListener("pointerdown", (event) => {
+      if (!collisionSession) return;
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      collisionHeldDirections.add(direction);
+    });
+    const release = () => collisionHeldDirections.delete(direction);
+    button.addEventListener("pointerup", release);
+    button.addEventListener("pointercancel", release);
+    button.addEventListener("lostpointercapture", release);
+  });
   $("flight-game-canvas").addEventListener("pointerdown", (event) => {
     event.preventDefault();
     $("flight-game-canvas").focus({ preventScroll: true });
@@ -3672,6 +4093,12 @@
   const arSupported = window.matchMedia("(max-width: 760px), (pointer: coarse)").matches && Boolean(navigator.mediaDevices?.getUserMedia);
   document.querySelector(".ar-menu-item").classList.toggle("hidden", !arSupported);
   window.addEventListener("pagehide", stopAR);
+  window.addEventListener("pagehide", () => {
+    if (!collisionSession) return;
+    collisionApi(`/api/games/collision/rooms/${encodeURIComponent(collisionSession.roomId)}/leave`, {
+      method: "POST", token: collisionSession.token, body: {}, keepalive: true
+    }).catch((error) => console.error("Could not notify the game server before leaving the page.", error));
+  });
   window.addEventListener("orientationchange", () => setTimeout(() => {
     map?.resize();
     resizeFlightGame();
@@ -3686,6 +4113,7 @@
   renderFlightLog();
   renderRecentlyTracked();
   renderFocus();
+  renderCollisionAchievements();
   updateReplayChoices();
   renderAccountLocations();
   compareCarbon();

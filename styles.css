@@ -813,12 +813,71 @@ option{background:var(--panel);color:var(--text)}
 .flight-game-controls #flight-game-restart{min-width:120px}
 .flight-game-controls>span{margin-left:auto;color:var(--muted);font-size:10px;text-align:right}
 .flight-game-help{margin:12px 0 0;color:var(--muted);font-size:10px;line-height:1.5}
+.collision-game,.collision-achievements{max-width:1000px;margin:18px auto 0;padding:clamp(18px,4vw,26px)}
+.collision-game-heading h2,.collision-session-header h3,.collision-achievements h2{margin:6px 0;font:600 18px Manrope,sans-serif}
+.collision-game-heading .intro-copy{max-width:600px;line-height:1.6}
+.collision-lobby-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:17px}
+.collision-lobby-grid label,.collision-join-row label,.collision-room-invite label{display:grid;gap:7px;min-width:0;color:var(--muted);font-size:10px}
+.collision-lobby-grid input,.collision-join-row input,.collision-room-invite input{width:100%;min-width:0;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--text);font-size:12px}
+.collision-lobby-actions,.collision-join-row{display:flex;align-items:end;gap:9px;margin-top:12px}
+.collision-join-row label{flex:1}
+.collision-status{min-height:18px;margin:12px 0 0;color:var(--muted);font-size:10px;line-height:1.5}
+.collision-status.error{color:#d98282}
+.collision-session-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.collision-room-invite{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:end;gap:10px;margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)}
+.collision-room-invite>div{display:grid;gap:5px}
+.collision-room-invite>div strong{font:600 16px var(--mono);letter-spacing:1.5px;color:var(--accent)}
+.collision-room-invite input{height:37px}
+.collision-room-invite .toolbar-button{justify-content:center}
+.collision-scoreboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:8px;margin:12px 0}
+.collision-score-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2)}
+.collision-score-row.you{border-color:color-mix(in srgb,var(--accent),var(--line) 45%)}
+.collision-score-identity{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text);font-size:10px}
+.collision-score-identity>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.collision-score-identity small{color:var(--muted);font:9px var(--mono)}
+.collision-score-swatch{width:10px;height:10px;flex:none;border-radius:50%}
+.collision-score-value{font:600 13px var(--mono);color:var(--accent)}
+.collision-game-arena{display:grid;grid-template-columns:minmax(0,1fr) 126px;align-items:center;gap:14px}
+.collision-map-stage{position:relative;width:100%;height:min(55vh,460px);min-height:300px;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)}
+.collision-map-stage #map{position:absolute;inset:0;width:100%;height:100%}
+body.collision-game-active .plane-marker,body.collision-game-active .replay-aircraft-marker,body.collision-game-active .iss-marker{display:none!important}
+.collision-map-marker{display:flex;flex-direction:column;align-items:center;gap:1px;width:max-content;pointer-events:none}
+.collision-map-icon{width:34px;height:34px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--aircraft-color),transparent 38%);border-radius:50%;background:color-mix(in srgb,var(--aircraft-color),var(--panel) 84%);color:var(--aircraft-color);filter:drop-shadow(0 2px 5px #0005)}
+.collision-map-icon svg{width:22px;height:22px;fill:currentColor}
+.collision-map-name{max-width:96px;overflow:hidden;text-overflow:ellipsis;padding:2px 5px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);font:9px var(--mono);white-space:nowrap}
+.collision-game-pad{display:grid;grid-template-columns:repeat(3,40px);grid-template-rows:repeat(2,40px);justify-content:center;gap:5px}
+.collision-game-pad button{width:40px;height:40px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--text);font-size:16px;touch-action:none;user-select:none}
+.collision-game-pad button:active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.collision-game-pad [data-collision-direction=up]{grid-area:1/2}
+.collision-game-pad [data-collision-direction=left]{grid-area:2/1}
+.collision-game-pad [data-collision-direction=down]{grid-area:2/2}
+.collision-game-pad [data-collision-direction=right]{grid-area:2/3}
+.collision-help{margin:12px 0 0;color:var(--muted);font-size:10px;line-height:1.5}
+.collision-achievements{margin-bottom:38px}
+.collision-achievements h2{margin-bottom:14px}
+.collision-achievement-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:9px}
+.collision-achievement{display:flex;align-items:center;gap:10px;min-width:0;padding:11px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);opacity:.58}
+.collision-achievement.unlocked{border-color:color-mix(in srgb,var(--accent),var(--line) 55%);opacity:1}
+.collision-achievement-mark{width:26px;height:26px;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--panel);color:var(--muted);font-size:14px}
+.collision-achievement.unlocked .collision-achievement-mark{background:var(--accent-soft);color:var(--accent)}
+.collision-achievement-copy{display:grid;gap:3px;min-width:0}
+.collision-achievement-copy strong{font-size:10px;font-weight:600;color:var(--text)}
+.collision-achievement-copy span{color:var(--muted);font-size:9px;line-height:1.4}
 @media(max-width:540px){
   .flight-game-heading{align-items:flex-start}
   .flight-game-heading .intro-copy{max-width:38ch}
   .flight-game-controls{flex-wrap:wrap}
   .flight-game-controls>span{width:100%;margin:2px 0 0;text-align:left}
   #flight-game-canvas{height:250px}
+  .collision-lobby-grid{grid-template-columns:1fr}
+  .collision-lobby-actions{align-items:stretch;flex-direction:column}
+  .collision-lobby-actions button{justify-content:center}
+  .collision-join-row{align-items:stretch;flex-direction:column}
+  .collision-join-row button{justify-content:center}
+  .collision-room-invite{grid-template-columns:1fr}
+  .collision-room-invite .toolbar-button{justify-content:center}
+  .collision-game-arena{grid-template-columns:1fr;gap:12px}
+  .collision-map-stage{height:320px;min-height:280px}
 }
 .column-menu-heading{min-height:34px;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.2;padding:0 8px;border-bottom:1px solid var(--line);margin:0 0 4px;color:var(--muted);font:500 9px var(--mono);letter-spacing:1px}
 .android-downloads{max-width:760px;margin:0 auto 14px;min-height:0;padding:22px}

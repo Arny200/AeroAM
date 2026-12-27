@@ -4,6 +4,7 @@ const express = require("express");
 const { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash } = require("node:crypto");
 const { promisify } = require("node:util");
 const { Pool } = require("pg");
+const collisionRooms = require("./gameRooms");
 
 const app = express();
 const scryptAsync = promisify(scrypt);
@@ -620,6 +621,80 @@ app.get("/api/quiz-airports", async (request, response) => {
   } catch (error) {
     console.error("Airport quiz dataset lookup failed:", error.message);
     return apiError(response, 502, "airport_data_unavailable", "Airport quiz data is temporarily unavailable.");
+  }
+});
+
+function gameRoomError(response, error) {
+  if (!(error instanceof collisionRooms.GameRoomError)) return false;
+  response.setHeader("Cache-Control", "no-store");
+  response.status(error.status).json({
+    error: { code: error.code, message: error.message, ...error.details }
+  });
+  return true;
+}
+
+function gameRoomFailure(response, error, operation) {
+  if (gameRoomError(response, error)) return;
+  console.error(`${operation} failed:`, error.message);
+  return apiError(response, 500, "game_room_error", "The game room could not be updated. Please retry.");
+}
+
+function gameRoomToken(request) {
+  const match = request.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/);
+  return match?.[1] || "";
+}
+
+app.post("/api/games/collision/solo", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.createSolo(request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Creating a collision game");
+  }
+});
+
+app.post("/api/games/collision/rooms", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.status(201).json(collisionRooms.createRoom(request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Creating a collision room");
+  }
+});
+
+app.post("/api/games/collision/rooms/:roomId/join", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.joinRoom(request.params.roomId, request.body || {}));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Joining a collision room");
+  }
+});
+
+app.get("/api/games/collision/rooms/:roomId", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.getRoomState(request.params.roomId, gameRoomToken(request)));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Reading a collision room");
+  }
+});
+
+app.post("/api/games/collision/rooms/:roomId/step", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json(collisionRooms.stepRoom(request.params.roomId, gameRoomToken(request), request.body?.input));
+  } catch (error) {
+    return gameRoomFailure(response, error, "Updating a collision room");
+  }
+});
+
+app.post("/api/games/collision/rooms/:roomId/leave", (request, response) => {
+  try {
+    response.setHeader("Cache-Control", "no-store");
+    return response.json({ left: collisionRooms.leaveRoom(request.params.roomId, gameRoomToken(request)) });
+  } catch (error) {
+    return gameRoomFailure(response, error, "Leaving a collision room");
   }
 });
 

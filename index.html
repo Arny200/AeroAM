@@ -75,6 +75,38 @@
           <div class="flight-game-controls"><button class="toolbar-button" id="flight-game-flap" type="button">Fly up <span aria-hidden="true">↑</span></button><button class="primary-button" id="flight-game-restart" type="button">Start flight</button><span id="flight-game-status" role="status" aria-live="polite">Tap or press Space to fly</span></div>
           <p class="flight-game-help">Use Space, ↑, click or tap the flight area, or choose Fly up.</p>
         </section>
+        <section class="collision-game info-card" aria-labelledby="collision-game-title">
+          <div class="collision-game-heading"><div><span class="eyebrow">LIVE MAP GAME</span><h2 id="collision-game-title">Aircraft collision</h2><p class="intro-copy">Fly into another aircraft to score. Choose a colour, then steer with keys or touch controls.</p></div></div>
+          <div id="collision-game-lobby">
+            <div class="collision-lobby-grid">
+              <label>Pilot name<input id="collision-player-name" type="text" maxlength="24" value="Pilot" autocomplete="nickname"></label>
+              <label>Aircraft colour<select id="collision-aircraft-color"><option value="#8da8ff">Blue</option><option value="#d9ad7c">Sand</option><option value="#7fc6a5">Mint</option><option value="#d88f8f">Rose</option><option value="#bd9be0">Violet</option><option value="#d0ca7a">Olive</option><option value="#75bfd0">Teal</option><option value="#e19ebf">Pink</option></select></label>
+            </div>
+            <div class="collision-lobby-actions"><button class="primary-button" id="collision-solo-start" type="button">Play vs autopilots</button><button class="toolbar-button" id="collision-room-create" type="button">Create private room</button></div>
+            <div class="collision-join-row"><label>Join with room code or invite link<input id="collision-room-code" type="text" maxlength="120" placeholder="Enter a room code or paste an invite link" autocomplete="off" autocapitalize="characters"></label><button class="toolbar-button" id="collision-room-join" type="button">Join room</button></div>
+            <p class="collision-status" id="collision-lobby-status" role="status" aria-live="polite"></p>
+          </div>
+          <div class="collision-session hidden" id="collision-game-session">
+            <div class="collision-session-header"><div><span class="eyebrow" id="collision-mode-label">SINGLEPLAYER</span><h3 id="collision-session-title">Aircraft collision</h3></div><button class="toolbar-button" id="collision-game-exit" type="button">Exit game</button></div>
+            <div class="collision-room-invite hidden" id="collision-room-invite"><div><span class="eyebrow">PRIVATE ROOM</span><strong id="collision-room-code-display"></strong></div><label>Invite link<input id="collision-invite-link" type="url" readonly aria-label="Private room invitation link"></label><button class="toolbar-button" id="collision-invite-copy" type="button">Copy link</button></div>
+            <p class="collision-status" id="collision-session-status" role="status" aria-live="polite">Connecting to room…</p>
+            <div class="collision-scoreboard" id="collision-scoreboard" role="list" aria-label="Aircraft collision scores"></div>
+            <div class="collision-game-arena">
+              <div class="collision-map-stage" id="collision-map-stage" aria-label="Aircraft collision game map"></div>
+              <div class="collision-game-pad" aria-label="Aircraft controls">
+                <button type="button" data-collision-direction="up" aria-label="Steer north">↑</button>
+                <button type="button" data-collision-direction="left" aria-label="Steer west">←</button>
+                <button type="button" data-collision-direction="down" aria-label="Steer south">↓</button>
+                <button type="button" data-collision-direction="right" aria-label="Steer east">→</button>
+              </div>
+            </div>
+            <p class="collision-help">Steer with WASD / arrow keys or hold a direction button. A collision awards one point to both pilots.</p>
+          </div>
+        </section>
+        <section class="collision-achievements info-card" aria-labelledby="collision-achievements-title">
+          <div class="eyebrow">MILESTONES</div><h2 id="collision-achievements-title">Achievements</h2>
+          <div class="collision-achievement-grid" id="collision-achievement-grid" aria-live="polite"></div>
+        </section>
       </section>
 
       <section class="page-view" id="focus-page">
