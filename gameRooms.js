@@ -8,8 +8,9 @@ const roomCodeLength = 6;
 const maxPlayers = 8;
 const maxActiveRooms = 100;
 const worldSize = 1000;
+const aircraftBoundary = 18;
 const aircraftSpeed = 230;
-const aircraftAcceleration = 720;
+const aircraftAcceleration = 1800;
 const collisionRadius = 34;
 const colorOptions = [
   { value: "#8da8ff", label: "Blue" },
@@ -141,6 +142,12 @@ function stateFor(room, playerId) {
     mode: room.mode,
     origin: room.origin,
     maxPlayers,
+    movement: {
+      speed: aircraftSpeed,
+      acceleration: aircraftAcceleration,
+      worldSize,
+      boundary: aircraftBoundary
+    },
     you: playerId,
     availableColors: availableColors(room),
     players: [...room.players.values()].map((player) => ({
@@ -151,6 +158,8 @@ function stateFor(room, playerId) {
       score: player.score,
       x: Math.round(player.x * 100) / 100,
       y: Math.round(player.y * 100) / 100,
+      vx: Math.round(player.vx * 100) / 100,
+      vy: Math.round(player.vy * 100) / 100,
       heading: Math.round(player.heading * 10) / 10
     }))
   };
@@ -285,12 +294,12 @@ function applyMovement(player, deltaSeconds) {
   player.vy = approach(player.vy, desiredY);
   player.x += player.vx * deltaSeconds;
   player.y += player.vy * deltaSeconds;
-  if (player.x < 18 || player.x > worldSize - 18) {
-    player.x = Math.max(18, Math.min(worldSize - 18, player.x));
+  if (player.x < aircraftBoundary || player.x > worldSize - aircraftBoundary) {
+    player.x = Math.max(aircraftBoundary, Math.min(worldSize - aircraftBoundary, player.x));
     player.vx *= -0.45;
   }
-  if (player.y < 18 || player.y > worldSize - 18) {
-    player.y = Math.max(18, Math.min(worldSize - 18, player.y));
+  if (player.y < aircraftBoundary || player.y > worldSize - aircraftBoundary) {
+    player.y = Math.max(aircraftBoundary, Math.min(worldSize - aircraftBoundary, player.y));
     player.vy *= -0.45;
   }
   if (Math.hypot(player.vx, player.vy) > 2) {

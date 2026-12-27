@@ -41,6 +41,10 @@ test("server applies validated input and removes rooms when their players leave"
   let left = false;
   try {
     const initial = session.state.players.find((player) => player.id === session.state.you);
+    assert.ok(session.state.movement.speed > 0);
+    assert.ok(session.state.movement.acceleration > 0);
+    assert.equal(typeof initial.vx, "number");
+    assert.equal(typeof initial.vy, "number");
     assert.throws(
       () => rooms.stepRoom(session.state.roomId, session.token, { x: "1", y: 0 }),
       { code: "invalid_input" }
@@ -50,6 +54,7 @@ test("server applies validated input and removes rooms when their players leave"
     const updated = rooms.getRoomState(session.state.roomId, session.token);
     const moved = updated.players.find((player) => player.id === updated.you);
     assert.ok(moved.x > initial.x);
+    assert.ok(moved.vx > 0);
     assert.ok(moved.x <= 982);
     assert.equal(updated.players.filter((player) => player.isAI).length, 2);
     rooms.leaveRoom(session.state.roomId, session.token);

@@ -44,6 +44,7 @@
   const aircraftIconPath = "M21.5 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13.5 19v-5.5z";
   const flightGamePlanePath = new Path2D(aircraftIconPath);
   const collisionAchievementKey = "aeroam-collision-achievements-v1";
+  const collisionPollIntervalMs = 100;
   const collisionAchievementDefinitions = [
     { id: "first-flight", title: "First flight", detail: "Join your first aircraft collision game." },
     { id: "first-impact", title: "First impact", detail: "Score your first collision point." },
@@ -53,9 +54,12 @@
     .filter((id) => collisionAchievementDefinitions.some((achievement) => achievement.id === id)));
   let collisionSession = null;
   let collisionPollTimer;
+  let collisionPollInFlight = false;
+  let collisionPollPending = false;
   let collisionPollBackoff = 0;
   let collisionAnimationFrame;
   let collisionPositionFrame;
+  let collisionPrediction;
   let collisionLastSnapshotAt = 0;
   let collisionMapHome;
   let collisionMapPreviousCamera;
@@ -2225,26 +2229,66 @@
 
   function animateCollisionAircraft(timestamp) {
     collisionAnimationFrame = 0;
+    if (!collisionSession) return;
     const frame = collisionPositionFrame;
-    if (!collisionSession || !frame) return;
-    const progress = Math.min(1, (timestamp - frame.startedAt) / frame.duration);
-    for (const [id, marker] of collisionMarkers) {
-      const destination = frame.to.get(id);
-      if (!destination) continue;
-      const start = frame.from.get(id) || destination;
-      const headingDelta = ((destination.heading - start.heading + 540) % 360) - 180;
-      marker.setLngLat(collisionCoordinates(
-        collisionSession.state.origin,
-        start.x + (destination.x - start.x) * progress,
-        start.y + (destination.y - start.y) * progress
-      ));
-      marker.setRotation((start.heading + headingDelta * progress + 360) % 360);
+    let continueAnimation = false;
+    if (frame) {
+      const progress = Math.min(1, (timestamp - frame.startedAt) / frame.duration);
+      for (const [id, marker] of collisionMarkers) {
+        if (id === collisionPrediction?.id) continue;
+        const destination = frame.to.get(id);
+        if (!destination) continue;
+        const start = frame.from.get(id) || destination;
+        const headingDelta = ((destination.heading - start.heading + 540) % 360) - 180;
+        marker.setLngLat(collisionCoordinates(
+          collisionSession.state.origin,
+          start.x + (destination.x - start.x) * progress,
+          start.y + (destination.y - start.y) * progress
+        ));
+        marker.setRotation((start.heading + headingDelta * progress + 360) % 360);
+      }
+      if (progress < 1) continueAnimation = true;
+      else collisionPositionFrame = null;
     }
-    if (progress < 1) {
-      collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
-    } else {
-      collisionPositionFrame = null;
+    if (collisionPrediction) {
+      const movement = collisionSession.state.movement;
+      const deltaSeconds = Math.min(Math.max((timestamp - collisionPrediction.lastTimestamp) / 1000, 0), 0.05);
+      collisionPrediction.lastTimestamp = timestamp;
+      const input = collisionInputVector();
+      let inputX = input.x;
+      let inputY = input.y;
+      const inputMagnitude = Math.hypot(inputX, inputY);
+      if (inputMagnitude > 1) {
+        inputX /= inputMagnitude;
+        inputY /= inputMagnitude;
+      }
+      const acceleration = movement.acceleration * deltaSeconds;
+      const approach = (current, target) => current < target
+        ? Math.min(target, current + acceleration)
+        : Math.max(target, current - acceleration);
+      collisionPrediction.vx = approach(collisionPrediction.vx, inputX * movement.speed);
+      collisionPrediction.vy = approach(collisionPrediction.vy, inputY * movement.speed);
+      collisionPrediction.x += collisionPrediction.vx * deltaSeconds;
+      collisionPrediction.y += collisionPrediction.vy * deltaSeconds;
+      if (collisionPrediction.x < movement.boundary || collisionPrediction.x > movement.worldSize - movement.boundary) {
+        collisionPrediction.x = Math.max(movement.boundary, Math.min(movement.worldSize - movement.boundary, collisionPrediction.x));
+        collisionPrediction.vx *= -0.45;
+      }
+      if (collisionPrediction.y < movement.boundary || collisionPrediction.y > movement.worldSize - movement.boundary) {
+        collisionPrediction.y = Math.max(movement.boundary, Math.min(movement.worldSize - movement.boundary, collisionPrediction.y));
+        collisionPrediction.vy *= -0.45;
+      }
+      if (Math.hypot(collisionPrediction.vx, collisionPrediction.vy) > 2) {
+        collisionPrediction.heading = (Math.atan2(collisionPrediction.vx, -collisionPrediction.vy) * 180 / Math.PI + 360) % 360;
+      }
+      const marker = collisionMarkers.get(collisionPrediction.id);
+      if (marker) {
+        marker.setLngLat(collisionCoordinates(collisionSession.state.origin, collisionPrediction.x, collisionPrediction.y));
+        marker.setRotation(collisionPrediction.heading);
+      }
+      if (inputMagnitude > 0 || Math.hypot(collisionPrediction.vx, collisionPrediction.vy) > 0.5) continueAnimation = true;
     }
+    if (continueAnimation) collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
   }
 
   function renderCollisionAircraft(state, previousState) {
@@ -2302,6 +2346,15 @@
       endCollisionGame("Your pilot has left the room. Start or join another game.");
       return;
     }
+    collisionPrediction = {
+      id: you.id,
+      x: you.x,
+      y: you.y,
+      vx: you.vx,
+      vy: you.vy,
+      heading: you.heading,
+      lastTimestamp: performance.now()
+    };
     if (you.score > collisionLastScore) {
       unlockCollisionAchievement("first-impact");
       if (you.score >= 10) unlockCollisionAchievement("ten-points");
@@ -2344,6 +2397,7 @@
     };
     collisionLastScore = 0;
     collisionLastSnapshotAt = 0;
+    collisionPrediction = null;
     collisionScoreboardSignature = "";
     collisionAchievementsUnlocked.add("first-flight");
     writeLocalList(collisionAchievementKey, [...collisionAchievementsUnlocked]);
@@ -2409,10 +2463,24 @@
     return code;
   }
 
-  function scheduleCollisionPoll(delay = 160) {
+  function scheduleCollisionPoll(delay = collisionPollIntervalMs) {
     clearTimeout(collisionPollTimer);
     if (!collisionSession) return;
     collisionPollTimer = setTimeout(pollCollisionRoom, delay);
+  }
+
+  function requestCollisionPoll() {
+    if (!collisionSession) return;
+    if (!collisionAnimationFrame) collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
+    if (collisionPollBackoff) {
+      collisionPollPending = true;
+      return;
+    }
+    if (collisionPollInFlight) {
+      collisionPollPending = true;
+      return;
+    }
+    scheduleCollisionPoll(0);
   }
 
   function collisionInputVector() {
@@ -2423,7 +2491,13 @@
 
   async function pollCollisionRoom() {
     if (!collisionSession) return;
+    collisionPollTimer = undefined;
+    if (collisionPollInFlight) {
+      collisionPollPending = true;
+      return;
+    }
     const session = collisionSession;
+    collisionPollInFlight = true;
     try {
       const state = await collisionApi(`/api/games/collision/rooms/${encodeURIComponent(session.roomId)}/step`, {
         method: "POST",
@@ -2433,7 +2507,6 @@
       if (collisionSession !== session) return;
       collisionPollBackoff = 0;
       renderCollisionState(state);
-      scheduleCollisionPoll();
     } catch (error) {
       if (collisionSession !== session) return;
       if (error.code === "room_not_found" || error.code === "game_session_invalid") {
@@ -2443,7 +2516,18 @@
       console.error("Aircraft collision game connection was interrupted.", error);
       setCollisionSessionStatus("Connection interrupted · reconnecting…");
       collisionPollBackoff = Math.min(collisionPollBackoff ? collisionPollBackoff * 2 : 500, 5000);
-      scheduleCollisionPoll(collisionPollBackoff);
+    } finally {
+      collisionPollInFlight = false;
+      if (collisionSession === session) {
+        const nextDelay = collisionPollPending && !collisionPollBackoff ? 0 : collisionPollBackoff || collisionPollIntervalMs;
+        collisionPollPending = false;
+        scheduleCollisionPoll(nextDelay);
+      } else if (collisionSession && collisionPollPending) {
+        collisionPollPending = false;
+        scheduleCollisionPoll(0);
+      } else {
+        collisionPollPending = false;
+      }
     }
   }
 
@@ -2458,9 +2542,11 @@
     collisionSession = null;
     clearTimeout(collisionPollTimer);
     collisionPollTimer = undefined;
+    collisionPollPending = false;
     cancelAnimationFrame(collisionAnimationFrame);
     collisionAnimationFrame = 0;
     collisionPositionFrame = null;
+    collisionPrediction = null;
     collisionLastSnapshotAt = 0;
     collisionHeldDirections.clear();
     if (notifyServer) {
@@ -3743,13 +3829,20 @@
     const direction = collisionDirectionForKey(event.code);
     if (!direction) return;
     event.preventDefault();
-    collisionHeldDirections.add(direction);
+    if (!collisionHeldDirections.has(direction)) {
+      collisionHeldDirections.add(direction);
+      requestCollisionPoll();
+    }
   });
   document.addEventListener("keyup", (event) => {
     const direction = collisionDirectionForKey(event.code);
-    if (direction) collisionHeldDirections.delete(direction);
+    if (direction && collisionHeldDirections.delete(direction)) requestCollisionPoll();
   });
-  window.addEventListener("blur", () => collisionHeldDirections.clear());
+  window.addEventListener("blur", () => {
+    if (!collisionHeldDirections.size) return;
+    collisionHeldDirections.clear();
+    requestCollisionPoll();
+  });
   $("zoom-in").addEventListener("click", () => map?.zoomIn());
   $("zoom-out").addEventListener("click", () => map?.zoomOut());
   $("fullscreen-button").addEventListener("click", toggleMapFullscreen);
@@ -3917,9 +4010,14 @@
       if (!collisionSession) return;
       event.preventDefault();
       button.setPointerCapture(event.pointerId);
-      collisionHeldDirections.add(direction);
+      if (!collisionHeldDirections.has(direction)) {
+        collisionHeldDirections.add(direction);
+        requestCollisionPoll();
+      }
     });
-    const release = () => collisionHeldDirections.delete(direction);
+    const release = () => {
+      if (collisionHeldDirections.delete(direction)) requestCollisionPoll();
+    };
     button.addEventListener("pointerup", release);
     button.addEventListener("pointercancel", release);
     button.addEventListener("lostpointercapture", release);
