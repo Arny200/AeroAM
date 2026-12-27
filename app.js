@@ -45,6 +45,7 @@
   const flightGamePlanePath = new Path2D(aircraftIconPath);
   const collisionAchievementKey = "aeroam-collision-achievements-v1";
   const collisionPollIntervalMs = 100;
+  const collisionWorldSpanMeters = 12_000;
   const collisionAchievementDefinitions = [
     { id: "first-flight", title: "First flight", detail: "Join your first aircraft collision game." },
     { id: "first-impact", title: "First impact", detail: "Score your first collision point." },
@@ -60,6 +61,7 @@
   let collisionAnimationFrame;
   let collisionPositionFrame;
   let collisionPrediction;
+  let collisionMouseTarget;
   let collisionLastSnapshotAt = 0;
   let collisionMapHome;
   let collisionMapPreviousCamera;
@@ -2188,11 +2190,49 @@
   }
 
   function collisionCoordinates(origin, x, y) {
-    const spanMeters = 12_000;
-    const latitude = origin.lat + (500 - y) * spanMeters / 1000 / 111_320;
+    const latitude = origin.lat + (500 - y) * collisionWorldSpanMeters / 1000 / 111_320;
     const longitudeScale = Math.max(0.08, Math.cos(origin.lat * Math.PI / 180));
-    const longitude = origin.lon + (x - 500) * spanMeters / 1000 / (111_320 * longitudeScale);
+    const longitude = origin.lon + (x - 500) * collisionWorldSpanMeters / 1000 / (111_320 * longitudeScale);
     return [longitude, latitude];
+  }
+
+  function collisionWorldPosition(origin, longitude, latitude) {
+    const longitudeScale = Math.max(0.08, Math.cos(origin.lat * Math.PI / 180));
+    let longitudeDelta = longitude - origin.lon;
+    if (longitudeDelta > 180) longitudeDelta -= 360;
+    if (longitudeDelta < -180) longitudeDelta += 360;
+    const movement = collisionSession.state.movement;
+    return {
+      x: Math.max(movement.boundary, Math.min(movement.worldSize - movement.boundary,
+        500 + longitudeDelta * 111_320 * longitudeScale * 1000 / collisionWorldSpanMeters)),
+      y: Math.max(movement.boundary, Math.min(movement.worldSize - movement.boundary,
+        500 - (latitude - origin.lat) * 111_320 * 1000 / collisionWorldSpanMeters))
+    };
+  }
+
+  function followCollisionPlayer() {
+    if (!map || !collisionPrediction || map.isMoving()) return;
+    const position = collisionCoordinates(
+      collisionSession.state.origin,
+      collisionPrediction.x,
+      collisionPrediction.y
+    );
+    const screenPosition = map.project(position);
+    const container = map.getContainer();
+    const horizontalMargin = container.clientWidth * 0.25;
+    const verticalMargin = container.clientHeight * 0.25;
+    if (screenPosition.x < horizontalMargin || screenPosition.x > container.clientWidth - horizontalMargin ||
+        screenPosition.y < verticalMargin || screenPosition.y > container.clientHeight - verticalMargin) {
+      map.easeTo({ center: position, duration: 260, essential: true });
+    }
+  }
+
+  function steerCollisionWithMouse(event) {
+    if (!collisionSession || event.pointerType !== "mouse" || !map) return;
+    const bounds = $("collision-map-stage").getBoundingClientRect();
+    const coordinate = map.unproject([event.clientX - bounds.left, event.clientY - bounds.top]);
+    collisionMouseTarget = collisionWorldPosition(collisionSession.state.origin, coordinate.lng, coordinate.lat);
+    if (!collisionAnimationFrame) collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
   }
 
   function mountCollisionMap(origin) {
@@ -2218,6 +2258,7 @@
     map.touchPitch.disable();
     map.boxZoom.disable();
     map.dragRotate.disable();
+    map.dragPan.disable();
     setCollisionMapLayers(true);
     $("collision-map-stage").append(mapElement);
     requestAnimationFrame(() => {
@@ -2244,6 +2285,7 @@
       map.touchPitch.enable();
       map.boxZoom.enable();
       map.dragRotate.enable();
+      map.dragPan.enable();
       setCollisionMapLayers(false);
       renderAirportMarkers();
       renderAircraft();
@@ -2318,6 +2360,7 @@
         marker.setLngLat(collisionCoordinates(collisionSession.state.origin, collisionPrediction.x, collisionPrediction.y));
         marker.setRotation(collisionPrediction.heading);
       }
+      followCollisionPlayer();
       if (inputMagnitude > 0 || Math.hypot(collisionPrediction.vx, collisionPrediction.vy) > 0.5) continueAnimation = true;
     }
     if (continueAnimation) collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
@@ -2431,6 +2474,7 @@
     collisionLastScore = 0;
     collisionLastSnapshotAt = 0;
     collisionPrediction = null;
+    collisionMouseTarget = null;
     collisionScoreboardSignature = "";
     clearCollisionScoreFeedback();
     collisionAchievementsUnlocked.add("first-flight");
@@ -2518,6 +2562,16 @@
   }
 
   function collisionInputVector() {
+    if (collisionMouseTarget && collisionPrediction) {
+      const dx = collisionMouseTarget.x - collisionPrediction.x;
+      const dy = collisionMouseTarget.y - collisionPrediction.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance <= 20) {
+        collisionMouseTarget = null;
+      } else {
+        return { x: dx / distance, y: dy / distance };
+      }
+    }
     const horizontal = Number(collisionHeldDirections.has("right")) - Number(collisionHeldDirections.has("left"));
     const vertical = Number(collisionHeldDirections.has("down")) - Number(collisionHeldDirections.has("up"));
     return { x: horizontal, y: vertical };
@@ -2581,6 +2635,7 @@
     collisionAnimationFrame = 0;
     collisionPositionFrame = null;
     collisionPrediction = null;
+    collisionMouseTarget = null;
     collisionLastSnapshotAt = 0;
     clearCollisionScoreFeedback();
     collisionHeldDirections.clear();
@@ -3864,6 +3919,7 @@
     const direction = collisionDirectionForKey(event.code);
     if (!direction) return;
     event.preventDefault();
+    collisionMouseTarget = null;
     if (!collisionHeldDirections.has(direction)) {
       collisionHeldDirections.add(direction);
       requestCollisionPoll();
@@ -3874,8 +3930,9 @@
     if (direction && collisionHeldDirections.delete(direction)) requestCollisionPoll();
   });
   window.addEventListener("blur", () => {
-    if (!collisionHeldDirections.size) return;
+    if (!collisionHeldDirections.size && !collisionMouseTarget) return;
     collisionHeldDirections.clear();
+    collisionMouseTarget = null;
     requestCollisionPoll();
   });
   $("zoom-in").addEventListener("click", () => map?.zoomIn());
@@ -4045,6 +4102,7 @@
       if (!collisionSession) return;
       event.preventDefault();
       button.setPointerCapture(event.pointerId);
+      collisionMouseTarget = null;
       if (!collisionHeldDirections.has(direction)) {
         collisionHeldDirections.add(direction);
         requestCollisionPoll();
@@ -4057,6 +4115,7 @@
     button.addEventListener("pointercancel", release);
     button.addEventListener("lostpointercapture", release);
   });
+  $("collision-map-stage").addEventListener("pointermove", steerCollisionWithMouse);
   $("flight-game-canvas").addEventListener("pointerdown", (event) => {
     event.preventDefault();
     $("flight-game-canvas").focus({ preventScroll: true });
