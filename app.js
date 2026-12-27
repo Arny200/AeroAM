@@ -54,9 +54,13 @@
   let collisionSession = null;
   let collisionPollTimer;
   let collisionPollBackoff = 0;
+  let collisionAnimationFrame;
+  let collisionPositionFrame;
+  let collisionLastSnapshotAt = 0;
   let collisionMapHome;
   let collisionMapPreviousCamera;
   let collisionLastScore = 0;
+  let collisionScoreboardSignature = "";
   const collisionMarkers = new Map();
   const collisionHeldDirections = new Set();
   let currentQuizMode = "icao";
@@ -2013,7 +2017,7 @@
   }
 
   function queueFlightGameFrame() {
-    if (flightGame.status === "running" && $("games-page").classList.contains("active") && !flightGameFrame) {
+    if (flightGame.status === "running" && !collisionSession && $("games-page").classList.contains("active") && !flightGameFrame) {
       flightGameFrame = requestAnimationFrame(updateFlightGame);
     }
   }
@@ -2039,7 +2043,7 @@
 
   function updateFlightGame(timestamp) {
     flightGameFrame = 0;
-    if (!flightGame.width || !$("games-page").classList.contains("active") || flightGame.status !== "running") {
+    if (!flightGame.width || collisionSession || !$("games-page").classList.contains("active") || flightGame.status !== "running") {
       flightGame.lastTimestamp = 0;
       return;
     }
@@ -2211,9 +2215,42 @@
     });
   }
 
-  function renderCollisionAircraft(state) {
+  function collisionPlayerPositions(state) {
+    return new Map(state.players.map((player) => [player.id, {
+      x: player.x,
+      y: player.y,
+      heading: player.heading
+    }]));
+  }
+
+  function animateCollisionAircraft(timestamp) {
+    collisionAnimationFrame = 0;
+    const frame = collisionPositionFrame;
+    if (!collisionSession || !frame) return;
+    const progress = Math.min(1, (timestamp - frame.startedAt) / frame.duration);
+    for (const [id, marker] of collisionMarkers) {
+      const destination = frame.to.get(id);
+      if (!destination) continue;
+      const start = frame.from.get(id) || destination;
+      const headingDelta = ((destination.heading - start.heading + 540) % 360) - 180;
+      marker.setLngLat(collisionCoordinates(
+        collisionSession.state.origin,
+        start.x + (destination.x - start.x) * progress,
+        start.y + (destination.y - start.y) * progress
+      ));
+      marker.setRotation((start.heading + headingDelta * progress + 360) % 360);
+    }
+    if (progress < 1) {
+      collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
+    } else {
+      collisionPositionFrame = null;
+    }
+  }
+
+  function renderCollisionAircraft(state, previousState) {
     if (!map || !window.maplibregl) return;
     const livePlayers = new Set(state.players.map((player) => player.id));
+    const previousPlayers = new Map(previousState.players.map((player) => [player.id, player]));
     for (const [id, marker] of collisionMarkers) {
       if (!livePlayers.has(id)) {
         marker.remove();
@@ -2226,25 +2263,38 @@
         const element = el("div", "collision-map-marker");
         element.setAttribute("role", "img");
         const isYou = player.id === state.you;
+        const position = previousPlayers.get(player.id) || player;
         element.setAttribute("aria-label", `${player.name}${isYou ? ", you" : ""}, score ${player.score}`);
         const icon = el("span", "collision-map-icon");
         icon.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${aircraftIconPath}"/></svg>`;
         element.append(icon, el("span", "collision-map-name", isYou ? "You" : player.name));
         marker = new maplibregl.Marker({ element, anchor: "center", rotationAlignment: "map" })
-          .setLngLat(collisionCoordinates(state.origin, player.x, player.y)).addTo(map);
-        marker.getElement().style.transition = "transform 140ms linear";
+          .setLngLat(collisionCoordinates(state.origin, position.x, position.y)).setRotation(position.heading).addTo(map);
         collisionMarkers.set(player.id, marker);
       }
       const element = marker.getElement();
-      element.style.setProperty("--aircraft-color", player.color);
-      element.setAttribute("aria-label", `${player.name}${player.id === state.you ? ", you" : ""}, score ${player.score}`);
-      marker.setLngLat(collisionCoordinates(state.origin, player.x, player.y));
-      marker.setRotation(player.heading);
+      if (element.style.getPropertyValue("--aircraft-color") !== player.color) {
+        element.style.setProperty("--aircraft-color", player.color);
+      }
+      const label = `${player.name}${player.id === state.you ? ", you" : ""}, score ${player.score}`;
+      if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
     }
+    const now = performance.now();
+    collisionPositionFrame = {
+      from: collisionPlayerPositions(previousState),
+      to: collisionPlayerPositions(state),
+      startedAt: now,
+      duration: collisionLastSnapshotAt
+        ? Math.min(240, Math.max(80, now - collisionLastSnapshotAt))
+        : 160
+    };
+    collisionLastSnapshotAt = now;
+    if (!collisionAnimationFrame) collisionAnimationFrame = requestAnimationFrame(animateCollisionAircraft);
   }
 
   function renderCollisionState(state) {
     if (!collisionSession || state.roomId !== collisionSession.roomId) return;
+    const previousState = collisionSession.state;
     collisionSession.state = state;
     const players = state.players;
     const you = players.find((player) => player.id === state.you);
@@ -2257,9 +2307,14 @@
       if (you.score >= 10) unlockCollisionAchievement("ten-points");
     }
     collisionLastScore = you.score;
-    $("collision-scoreboard").replaceChildren(...[...players]
+    const sortedPlayers = [...players]
       .sort((first, second) => second.score - first.score || first.name.localeCompare(second.name))
-      .map((player) => {
+    const scoreboardSignature = JSON.stringify(sortedPlayers.map((player) => [
+      player.id, player.name, player.color, player.score, player.isAI, player.id === state.you
+    ]));
+    if (scoreboardSignature !== collisionScoreboardSignature) {
+      collisionScoreboardSignature = scoreboardSignature;
+      $("collision-scoreboard").replaceChildren(...sortedPlayers.map((player) => {
         const row = el("div", `collision-score-row${player.id === state.you ? " you" : ""}`);
         row.setAttribute("role", "listitem");
         const identity = el("span", "collision-score-identity");
@@ -2270,10 +2325,11 @@
         row.append(identity, el("strong", "collision-score-value", String(player.score)));
         return row;
       }));
+    }
     setCollisionSessionStatus(state.mode === "solo"
       ? `You and ${players.filter((player) => player.isAI).length} autopilots · collide to score`
       : `${players.length} / ${state.maxPlayers} pilots connected`);
-    renderCollisionAircraft(state);
+    renderCollisionAircraft(state, previousState);
   }
 
   function beginCollisionSession(result) {
@@ -2287,6 +2343,8 @@
       state
     };
     collisionLastScore = 0;
+    collisionLastSnapshotAt = 0;
+    collisionScoreboardSignature = "";
     collisionAchievementsUnlocked.add("first-flight");
     writeLocalList(collisionAchievementKey, [...collisionAchievementsUnlocked]);
     renderCollisionAchievements();
@@ -2400,6 +2458,10 @@
     collisionSession = null;
     clearTimeout(collisionPollTimer);
     collisionPollTimer = undefined;
+    cancelAnimationFrame(collisionAnimationFrame);
+    collisionAnimationFrame = 0;
+    collisionPositionFrame = null;
+    collisionLastSnapshotAt = 0;
     collisionHeldDirections.clear();
     if (notifyServer) {
       collisionApi(`/api/games/collision/rooms/${encodeURIComponent(session.roomId)}/leave`, {
@@ -2412,6 +2474,7 @@
     setCollisionLobbyStatus(lobbyMessage);
     updateCollisionColorOptions(null);
     restoreCollisionMap();
+    queueFlightGameFrame();
   }
 
   function endCollisionGame(message) {

@@ -798,6 +798,7 @@ option{background:var(--panel);color:var(--text)}
 @media(prefers-reduced-motion:reduce){
   .focus-flight-card,.focus-flight-route-progress{transition:none}
 }
+#games-page>.info-card{width:min(100%,900px);max-width:900px;margin-left:auto;margin-right:auto}
 .games-section-heading{margin-bottom:18px}
 .games-section-heading h2,.flight-game-heading h2{margin:6px 0;font:600 18px Manrope,sans-serif}
 .flight-game{max-width:900px;margin:18px auto 38px;padding:clamp(18px,4vw,26px)}
