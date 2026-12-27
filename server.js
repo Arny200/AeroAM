@@ -5,6 +5,7 @@ const { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash } = require
 const { promisify } = require("node:util");
 const { Pool } = require("pg");
 const collisionRooms = require("./gameRooms");
+const aviationStockData = require("./aviationStocks");
 
 const app = express();
 const scryptAsync = promisify(scrypt);
@@ -39,6 +40,10 @@ const cache = new Map();
 const inFlight = new Map();
 const fallbackCache = new Map();
 const fallbackInFlight = new Map();
+const aviationStockCache = new Map();
+const aviationStockInFlight = new Map();
+const aviationStockCacheTtlMs = 6 * 60 * 60 * 1000;
+const aviationStockStaleTtlMs = 7 * 24 * 60 * 60 * 1000;
 const airportCache = new Map();
 const metarCache = new Map();
 const geocodeCache = new Map();
@@ -645,6 +650,76 @@ function gameRoomToken(request) {
   const match = request.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/);
   return match?.[1] || "";
 }
+
+async function getAviationStockData(company) {
+  const cached = aviationStockCache.get(company.id);
+  if (cached && Date.now() - cached.fetchedAt < aviationStockCacheTtlMs) return cached.data;
+  if (aviationStockInFlight.has(company.id)) return aviationStockInFlight.get(company.id);
+  const request = (async () => {
+    try {
+      let prices;
+      if (company.listed) {
+        const url = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${company.yahooSymbol}`);
+        url.searchParams.set("range", "1y");
+        url.searchParams.set("interval", "1d");
+        const response = await fetch(url, {
+          headers: { Accept: "application/json", "User-Agent": "AeroAM/1.0" },
+          signal: AbortSignal.timeout(15_000)
+        });
+        if (!response.ok) throw new Error(`Yahoo Finance returned HTTP ${response.status}`);
+        prices = aviationStockData.parseYahooChart(await response.json());
+      } else {
+        prices = aviationStockData.createSimulatedPrices(company.id);
+      }
+      const data = {
+        company: {
+          id: company.id, name: company.name, ticker: company.ticker,
+          exchange: company.exchange, currency: company.currency, listed: company.listed
+        },
+        dataType: company.listed ? "historical" : "simulated",
+        dataLabel: company.listed
+          ? "HISTORICAL DAILY CLOSES · NOT REAL-TIME"
+          : "SIMULATED PRICE DATA · NOT MARKET DATA",
+        sourceLabel: company.listed
+          ? `Yahoo Finance · ${company.ticker} · ${company.exchange}`
+          : "AeroAM simulation · not market data",
+        updatedAt: new Date().toISOString(),
+        stale: false,
+        prices
+      };
+      aviationStockCache.set(company.id, { data, fetchedAt: Date.now() });
+      return data;
+    } catch (error) {
+      if (cached && Date.now() - cached.fetchedAt < aviationStockStaleTtlMs) {
+        console.warn(`Could not refresh ${company.name} historical prices; serving the cached series:`, error.message);
+        return {
+          ...cached.data,
+          dataLabel: "CACHED HISTORICAL DATA · NOT REAL-TIME",
+          stale: true
+        };
+      }
+      throw error;
+    }
+  })();
+  aviationStockInFlight.set(company.id, request);
+  try {
+    return await request;
+  } finally {
+    if (aviationStockInFlight.get(company.id) === request) aviationStockInFlight.delete(company.id);
+  }
+}
+
+app.get("/api/games/aviation-stocks/:companyId", async (request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  const company = aviationStockData.getCompany(request.params.companyId);
+  if (!company) return apiError(response, 404, "stock_company_not_found", "Choose an aviation company from the list.");
+  try {
+    return response.json(await getAviationStockData(company));
+  } catch (error) {
+    console.error(`Could not load ${company.name} stock-game prices:`, error.message);
+    return apiError(response, 503, "stock_data_unavailable", `Historical prices for ${company.name} are temporarily unavailable. Please retry.`);
+  }
+});
 
 app.post("/api/games/collision/solo", (request, response) => {
   try {

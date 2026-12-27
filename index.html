@@ -67,13 +67,57 @@
       </section>
 
       <section class="page-view" id="games-page">
-        <div class="board-intro"><div><p class="eyebrow">AEROAM GAMES</p><h2>Games</h2><p class="intro-copy">Test your airport knowledge or take an aircraft through the gaps.</p></div><button class="toolbar-button" id="quiz-reset" type="button">Reset scores</button></div>
+        <div class="board-intro"><div><p class="eyebrow">AEROAM GAMES</p><h2>Games</h2><p class="intro-copy">Test your airport knowledge, manage traffic, and play aviation-inspired games.</p></div><button class="toolbar-button" id="quiz-reset" type="button">Reset scores</button></div>
         <section class="quiz-card info-card"><div class="games-section-heading"><span class="eyebrow">AIRPORT QUIZ</span><h2>Airport quiz</h2></div><div class="quiz-settings"><label class="quiz-mode">Quiz mode<select id="quiz-mode"><option value="icao">Guess the ICAO code</option><option value="iata">Guess the IATA code</option><option value="airline">Guess the main airline</option></select></label><label class="quiz-mode">Difficulty<select id="quiz-difficulty"><option value="easy">Easy · major airports</option><option value="medium" selected>Medium · common airports</option><option value="hard">Hard · mixed airports</option><option value="extreme">Extreme · obscure airports</option></select></label><label class="quiz-mode">Players<select id="quiz-player-count"><option value="1">1 player</option><option value="2">2 players</option><option value="3">3 players</option><option value="4">4 players</option></select></label><label class="quiz-mode">Timer<select id="quiz-time-limit"><option>10</option><option>15</option><option selected>20</option><option>25</option><option>30</option><option>35</option><option>40</option><option>45</option><option>50</option><option>55</option><option>60</option></select></label><label class="quiz-check"><input id="quiz-timer-enabled" type="checkbox"><span>Enable timer</span></label><label class="quiz-check"><input id="quiz-same-question" type="checkbox" checked><span>Same question each round</span></label></div><div id="quiz-player-names" class="quiz-player-names"></div><div id="quiz-scoreboard" class="quiz-scoreboard" aria-live="polite"></div><div class="quiz-turn"><span class="eyebrow" id="quiz-turn-label">PLAYER 1</span><span class="quiz-timer hidden" id="quiz-timer">20</span></div><div class="quiz-airport"><span class="eyebrow" id="quiz-region">AIRPORT</span><h3 id="quiz-airport-name">Loading quiz…</h3><p id="quiz-airport-clue"></p><button class="toolbar-button" id="quiz-show-map" type="button">Show on live map</button></div><div class="quiz-options" id="quiz-options"></div><div class="quiz-feedback" id="quiz-feedback" role="status"></div><button class="primary-button" id="quiz-next" type="button">Next player</button></section>
         <section class="flight-game info-card" aria-labelledby="flight-game-title">
           <div class="flight-game-heading"><div><span class="eyebrow">FLIGHT GAME</span><h2 id="flight-game-title">Gap flight</h2><p class="intro-copy">Guide the aircraft through each opening. Avoid the barriers and see how far you can fly.</p></div><div class="flight-game-score" aria-label="Current score">SCORE <strong id="flight-game-score">0</strong></div></div>
           <div class="flight-game-stage"><canvas id="flight-game-canvas" tabindex="0" role="img" aria-label="Aircraft obstacle course. Press Space or tap to fly."></canvas></div>
           <div class="flight-game-controls"><button class="toolbar-button" id="flight-game-flap" type="button">Fly up <span aria-hidden="true">↑</span></button><button class="primary-button" id="flight-game-restart" type="button">Start flight</button><span id="flight-game-status" role="status" aria-live="polite">Tap or press Space to fly</span></div>
           <p class="flight-game-help">Use Space, ↑, click or tap the flight area, or choose Fly up.</p>
+        </section>
+        <section class="aviation-stock-game info-card" aria-labelledby="aviation-stock-title">
+          <div class="aviation-stock-heading">
+            <div><span class="eyebrow">AVIATION MARKET GAME</span><h2 id="aviation-stock-title">Aviation stock market</h2><p class="intro-copy">Read the chart, predict the next price move, and score a point for each correct call. For entertainment only—not investment advice.</p></div>
+            <button class="toolbar-button" id="aviation-stock-restart" type="button">Restart game</button>
+          </div>
+          <div class="aviation-stock-toolbar">
+            <label for="aviation-stock-company">Company
+              <select id="aviation-stock-company">
+                <optgroup label="Publicly traded">
+                  <option value="boeing">Boeing · BA (NYSE)</option>
+                  <option value="airbus">Airbus · AIR.PA (Euronext Paris)</option>
+                  <option value="embraer">Embraer · EMBJ3.SA (B3)</option>
+                  <option value="ryanair">Ryanair · RYAAY (NASDAQ ADR)</option>
+                </optgroup>
+                <optgroup label="Simulated · not independently traded">
+                  <option value="aer-lingus">Aer Lingus · simulated</option>
+                  <option value="etihad">Etihad Airways · simulated</option>
+                  <option value="emirates">Emirates · simulated</option>
+                  <option value="qatar-airways">Qatar Airways · simulated</option>
+                  <option value="air-india">Air India · simulated</option>
+                </optgroup>
+              </select>
+            </label>
+            <div class="aviation-stock-scoreboard" aria-label="Game score">
+              <div><span class="eyebrow">SCORE</span><strong id="aviation-stock-score">0</strong></div>
+              <div><span class="eyebrow">PREDICTIONS</span><strong id="aviation-stock-rounds">0</strong></div>
+            </div>
+          </div>
+          <div class="aviation-stock-disclosure">
+            <span id="aviation-stock-data-label" class="aviation-stock-data-label">Loading price data…</span>
+            <span id="aviation-stock-source"></span>
+          </div>
+          <div class="aviation-stock-chart-card">
+            <div class="aviation-stock-chart-heading"><div><h3 id="aviation-stock-company-name">Loading company…</h3><span id="aviation-stock-ticker"></span></div><span id="aviation-stock-current-price"></span></div>
+            <div class="aviation-stock-chart-wrap"><svg id="aviation-stock-chart" class="aviation-stock-chart" viewBox="0 0 760 250" role="img" aria-label="Historical price chart"></svg></div>
+            <div class="aviation-stock-date-range"><span id="aviation-stock-start-date"></span><span id="aviation-stock-end-date"></span></div>
+          </div>
+          <div class="aviation-stock-actions">
+            <span class="eyebrow">PREDICT THE NEXT MOVE</span>
+            <div><button class="toolbar-button" id="aviation-stock-rise" type="button" disabled>Rise</button><button class="toolbar-button" id="aviation-stock-fall" type="button" disabled>Fall</button></div>
+          </div>
+          <p class="aviation-stock-feedback" id="aviation-stock-feedback" role="status" aria-live="polite">Loading historical price data…</p>
+          <button class="primary-button" id="aviation-stock-next" type="button" disabled>Next prediction</button>
         </section>
         <section class="collision-game info-card" aria-labelledby="collision-game-title">
           <div class="collision-game-heading"><div><span class="eyebrow">LIVE MAP GAME</span><h2 id="collision-game-title">Aircraft collision</h2><p class="intro-copy">Fly into another aircraft to score. Choose a colour, then steer with keys or touch controls.</p></div></div>

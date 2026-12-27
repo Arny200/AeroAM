@@ -814,6 +814,43 @@ option{background:var(--panel);color:var(--text)}
 .flight-game-controls #flight-game-restart{min-width:120px}
 .flight-game-controls>span{margin-left:auto;color:var(--muted);font-size:10px;text-align:right}
 .flight-game-help{margin:12px 0 0;color:var(--muted);font-size:10px;line-height:1.5}
+.aviation-stock-game{max-width:1000px;margin:18px auto 0;padding:clamp(18px,4vw,26px)}
+.aviation-stock-heading,.aviation-stock-chart-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.aviation-stock-heading h2{margin:6px 0;font:600 18px Manrope,sans-serif}
+.aviation-stock-heading .intro-copy{max-width:600px;line-height:1.6}
+.aviation-stock-toolbar{display:flex;align-items:end;justify-content:space-between;gap:16px;margin-top:17px}
+.aviation-stock-toolbar>label{display:grid;gap:7px;width:min(100%,390px);color:var(--muted);font-size:10px}
+.aviation-stock-toolbar select{width:100%}
+.aviation-stock-scoreboard{display:flex;gap:8px}
+.aviation-stock-scoreboard>div{display:grid;gap:4px;min-width:84px;padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2)}
+.aviation-stock-scoreboard strong{color:var(--accent);font:600 14px var(--mono)}
+.aviation-stock-disclosure{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0;color:var(--muted);font-size:9px}
+.aviation-stock-data-label{padding:5px 7px;border:1px solid var(--line);border-radius:5px;color:var(--accent);font:9px var(--mono);letter-spacing:.3px}
+.aviation-stock-data-label.simulated{border-style:dashed}
+.aviation-stock-chart-card{padding:14px 15px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2)}
+.aviation-stock-chart-heading h3{margin:0;font:600 13px Manrope,sans-serif}
+.aviation-stock-chart-heading>div{display:grid;gap:4px}
+.aviation-stock-chart-heading>div>span,.aviation-stock-chart-heading>span{color:var(--muted);font:10px var(--mono)}
+.aviation-stock-chart-wrap{width:100%;margin-top:7px}
+.aviation-stock-chart{display:block;width:100%;height:clamp(190px,30vw,250px);overflow:visible}
+.aviation-stock-gridline{stroke:var(--line);stroke-width:1}
+.aviation-stock-axis-label{fill:var(--muted);font:10px "DM Mono",monospace}
+.aviation-stock-line{fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.aviation-stock-area{fill:var(--accent-soft)}
+.aviation-stock-point{fill:var(--accent)}
+.aviation-stock-reveal-line{fill:none;stroke:var(--accent);stroke-width:2.8;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:1;animation:stock-line-reveal .45s ease forwards}
+.aviation-stock-reveal-point{fill:var(--panel-2);stroke:var(--accent);stroke-width:2.5;animation:stock-point-reveal .28s ease both}
+.aviation-stock-date-range{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font:9px var(--mono)}
+.aviation-stock-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px}
+.aviation-stock-actions>div{display:flex;gap:8px}
+.aviation-stock-actions button{min-width:90px;justify-content:center}
+.aviation-stock-actions button:disabled,.aviation-stock-game>#aviation-stock-next:disabled{opacity:.45;cursor:not-allowed}
+.aviation-stock-feedback{min-height:22px;margin:12px 0;color:var(--muted);font-size:11px}
+.aviation-stock-feedback.correct{color:var(--accent)}
+.aviation-stock-feedback.incorrect{color:var(--muted)}
+.aviation-stock-game>#aviation-stock-next{min-width:130px}
+@keyframes stock-line-reveal{to{stroke-dashoffset:0}}
+@keyframes stock-point-reveal{from{opacity:0;transform:scale(.7)}to{opacity:1;transform:scale(1)}}
 .collision-game,.collision-achievements{max-width:1000px;margin:18px auto 0;padding:clamp(18px,4vw,26px)}
 .collision-game-heading h2,.collision-session-header h3,.collision-achievements h2{margin:6px 0;font:600 18px Manrope,sans-serif}
 .collision-game-heading .intro-copy{max-width:600px;line-height:1.6}
@@ -995,6 +1032,17 @@ body.atc-game-active .airport-marker{display:none!important}
   .atc-traffic-panel{grid-template-columns:1fr}
   .atc-traffic-heading{grid-column:auto}
   .atc-traffic-list{max-height:150px}
+  .aviation-stock-heading,.aviation-stock-toolbar{align-items:stretch;flex-direction:column}
+  .aviation-stock-heading>#aviation-stock-restart{align-self:flex-start}
+  .aviation-stock-toolbar>label{width:100%}
+  .aviation-stock-scoreboard>div{flex:1}
+  .aviation-stock-chart-card{padding:11px 9px 9px}
+  .aviation-stock-chart{height:190px}
+  .aviation-stock-actions{align-items:stretch;flex-direction:column}
+  .aviation-stock-actions>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(prefers-reduced-motion:reduce){
+  .aviation-stock-reveal-line,.aviation-stock-reveal-point{animation:none;stroke-dashoffset:0}
 }
 @media(prefers-reduced-motion:reduce){
   .atc-traffic-row,.atc-map-views button,.atc-aircraft-marker.selected svg{transition:none}

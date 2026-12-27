@@ -6,8 +6,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "build": "node --check server.js && node --check app.js && node --check gameRooms.js",
-    "test": "node --test gameRooms.test.js"
+    "build": "node --check server.js && node --check app.js && node --check gameRooms.js && node --check aviationStocks.js",
+    "test": "node --test gameRooms.test.js aviationStocks.test.js"
   },
   "engines": {
     "node": ">=20"

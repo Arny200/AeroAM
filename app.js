@@ -39,6 +39,13 @@
   let quizPlayerIndex = 0;
   let quizTimer;
   let quizSeconds = 20;
+  const aviationStockGame = {
+    companyId: "boeing", company: null, dataType: "", sourceLabel: "",
+    prices: [], history: [], nextPrice: null, score: 0, rounds: 0,
+    startIndex: -1, revealed: false, loading: false, loaded: false, message: "", requestId: 0
+  };
+  const aviationStockWindowSize = 32;
+  let aviationStockController;
   let flightGameFrame = 0;
   const flightGame = { status: "ready", score: 0, y: 0, velocity: 0, pipes: [], width: 0, height: 0, lastTimestamp: 0 };
   const aircraftIconPath = "M21.5 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13.5 19v-5.5z";
@@ -1699,6 +1706,185 @@
       if ($("games-page").classList.contains("active")) startQuizRound();
     } catch (error) {
       console.error("Could not load the extended airport quiz dataset.", error);
+    }
+  }
+  async function loadAviationStockData() {
+    if (aviationStockController) aviationStockController.abort();
+    const requestId = ++aviationStockGame.requestId;
+    const controller = new AbortController();
+    aviationStockController = controller;
+    aviationStockGame.loading = true;
+    aviationStockGame.message = "Loading historical price data…";
+    $("aviation-stock-feedback").textContent = aviationStockGame.message;
+    $("aviation-stock-rise").disabled = true;
+    $("aviation-stock-fall").disabled = true;
+    $("aviation-stock-next").disabled = true;
+    try {
+      const response = await fetch(`/api/games/aviation-stocks/${encodeURIComponent(aviationStockGame.companyId)}`, {
+        signal: controller.signal
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error?.message || `Market data returned HTTP ${response.status}`);
+      if (requestId !== aviationStockGame.requestId) return;
+      if (!Array.isArray(data.prices) || data.prices.length < aviationStockWindowSize + 2) {
+        throw new Error("There is not enough price history to start this round.");
+      }
+      aviationStockGame.company = data.company;
+      aviationStockGame.dataType = data.dataType;
+      aviationStockGame.sourceLabel = data.sourceLabel;
+      aviationStockGame.dataLabel = data.dataLabel;
+      aviationStockGame.prices = data.prices;
+      aviationStockGame.loaded = true;
+      startAviationStockRound();
+    } catch (error) {
+      if (error.name === "AbortError" || requestId !== aviationStockGame.requestId) return;
+      console.error("Could not load aviation stock-game prices.", error);
+      aviationStockGame.message = error.message || "Price data could not be loaded.";
+      $("aviation-stock-feedback").textContent = aviationStockGame.message;
+      $("aviation-stock-data-label").textContent = "PRICE DATA UNAVAILABLE";
+      $("aviation-stock-source").textContent = "";
+    } finally {
+      if (requestId === aviationStockGame.requestId) {
+        aviationStockGame.loading = false;
+        aviationStockController = undefined;
+        if (aviationStockGame.company && aviationStockGame.history.length) renderAviationStockGame();
+      }
+    }
+  }
+  function startAviationStockRound() {
+    const lastStart = aviationStockGame.prices.length - aviationStockWindowSize - 1;
+    if (lastStart < 0) {
+      aviationStockGame.message = "There is not enough price history to start this round.";
+      $("aviation-stock-feedback").textContent = aviationStockGame.message;
+      return;
+    }
+    let startIndex = Math.floor(Math.random() * (lastStart + 1));
+    if (lastStart > 0 && startIndex === aviationStockGame.startIndex) startIndex = (startIndex + 1) % (lastStart + 1);
+    aviationStockGame.startIndex = startIndex;
+    aviationStockGame.history = aviationStockGame.prices.slice(startIndex, startIndex + aviationStockWindowSize);
+    aviationStockGame.nextPrice = aviationStockGame.prices[startIndex + aviationStockWindowSize];
+    aviationStockGame.revealed = false;
+    aviationStockGame.message = "Will the next closing price rise or fall?";
+    renderAviationStockGame();
+  }
+  function stockSvgElement(name, attributes = {}) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+    return element;
+  }
+  function formatAviationStockPrice(value) {
+    if (aviationStockGame.dataType === "simulated") return `SIM ${value.toFixed(2)}`;
+    return new Intl.NumberFormat(undefined, {
+      style: "currency", currency: aviationStockGame.company.currency, maximumFractionDigits: 2
+    }).format(value);
+  }
+  function formatAviationStockDate(value) {
+    return new Date(`${value}T00:00:00Z`).toLocaleDateString(undefined, {
+      month: "short", day: "numeric", year: "2-digit", timeZone: "UTC"
+    });
+  }
+  function renderAviationStockChart() {
+    const svg = $("aviation-stock-chart");
+    svg.replaceChildren();
+    svg.classList.toggle("simulated", aviationStockGame.dataType === "simulated");
+    const history = aviationStockGame.history;
+    if (!history.length) return;
+    const revealed = aviationStockGame.revealed && aviationStockGame.nextPrice;
+    const values = history.map((point) => point.close);
+    const minimum = Math.min(...values);
+    const maximum = Math.max(...values);
+    const padding = Math.max((maximum - minimum) * 0.15, values[values.length - 1] * 0.015, 0.01);
+    const lowerBound = minimum - padding;
+    const upperBound = maximum + padding;
+    const left = 78, right = 748, top = 16, bottom = 214;
+    const xAt = (index) => left + index / aviationStockWindowSize * (right - left);
+    const yAt = (value) => bottom - (value - lowerBound) / (upperBound - lowerBound) * (bottom - top);
+    for (let index = 0; index < 3; index += 1) {
+      const ratio = index / 2;
+      const y = top + ratio * (bottom - top);
+      const value = upperBound - ratio * (upperBound - lowerBound);
+      svg.append(
+        stockSvgElement("line", { x1: left, y1: y, x2: right, y2: y, class: "aviation-stock-gridline" }),
+        stockSvgElement("text", { x: 3, y: y + 3, class: "aviation-stock-axis-label" })
+      );
+      svg.lastChild.textContent = formatAviationStockPrice(value);
+    }
+    const points = history.map((point, index) => [xAt(index), yAt(point.close)]);
+    const linePath = points.map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
+    const areaPath = `${linePath} L${points[points.length - 1][0].toFixed(2)} ${bottom} L${points[0][0].toFixed(2)} ${bottom} Z`;
+    svg.append(
+      stockSvgElement("path", { d: areaPath, class: "aviation-stock-area" }),
+      stockSvgElement("path", { d: linePath, class: "aviation-stock-line" }),
+      stockSvgElement("circle", { cx: points[points.length - 1][0], cy: points[points.length - 1][1], r: 3.5, class: "aviation-stock-point" })
+    );
+    if (revealed) {
+      const nextX = xAt(aviationStockWindowSize);
+      const nextY = yAt(aviationStockGame.nextPrice.close);
+      svg.append(
+        stockSvgElement("path", {
+          d: `M${points[points.length - 1][0].toFixed(2)} ${points[points.length - 1][1].toFixed(2)} L${nextX.toFixed(2)} ${nextY.toFixed(2)}`,
+          pathLength: 1,
+          class: "aviation-stock-reveal-line"
+        }),
+        stockSvgElement("circle", { cx: nextX, cy: nextY, r: 4.5, class: "aviation-stock-reveal-point" })
+      );
+    }
+    const companyName = aviationStockGame.company?.name || "Aviation company";
+    svg.setAttribute("aria-label", `${companyName} ${aviationStockGame.dataType} closing-price chart`);
+    $("aviation-stock-start-date").textContent = formatAviationStockDate(history[0].date);
+    $("aviation-stock-end-date").textContent = formatAviationStockDate(
+      revealed ? aviationStockGame.nextPrice.date : history[history.length - 1].date
+    );
+  }
+  function renderAviationStockGame() {
+    const game = aviationStockGame;
+    if (!game.company) return;
+    $("aviation-stock-score").textContent = String(game.score);
+    $("aviation-stock-rounds").textContent = String(game.rounds);
+    $("aviation-stock-company-name").textContent = game.company.name;
+    $("aviation-stock-ticker").textContent = game.company.listed
+      ? `${game.company.ticker} · ${game.company.exchange} · ${game.company.currency}`
+      : `${game.company.name} · not independently traded`;
+    $("aviation-stock-data-label").textContent = game.dataLabel;
+    $("aviation-stock-data-label").classList.toggle("simulated", game.dataType === "simulated");
+    $("aviation-stock-source").textContent = game.sourceLabel;
+    $("aviation-stock-current-price").textContent =
+      `${formatAviationStockPrice(game.history[game.history.length - 1].close)} · closing price`;
+    $("aviation-stock-feedback").textContent = game.message;
+    $("aviation-stock-feedback").classList.toggle("correct", game.revealed && game.lastCorrect);
+    $("aviation-stock-feedback").classList.toggle("incorrect", game.revealed && !game.lastCorrect);
+    $("aviation-stock-rise").disabled = game.revealed || game.loading;
+    $("aviation-stock-fall").disabled = game.revealed || game.loading;
+    $("aviation-stock-next").disabled = !game.revealed;
+    $("aviation-stock-next").textContent = "Next prediction";
+    renderAviationStockChart();
+  }
+  function predictAviationStock(direction) {
+    const game = aviationStockGame;
+    if (!game.company || game.revealed || !game.history.length || !game.nextPrice) return;
+    const previousPrice = game.history[game.history.length - 1].close;
+    const nextPrice = game.nextPrice.close;
+    const outcome = nextPrice > previousPrice ? "rise" : nextPrice < previousPrice ? "fall" : "flat";
+    game.revealed = true;
+    game.rounds += 1;
+    game.lastCorrect = outcome === direction;
+    if (game.lastCorrect) game.score += 1;
+    const changePercent = Math.abs((nextPrice - previousPrice) / previousPrice * 100);
+    game.message = outcome === "flat"
+      ? "The next closing price was unchanged · no point awarded."
+      : `${game.lastCorrect ? "Correct" : "Not quite"} · ${game.company.name} ${outcome === "rise" ? "rose" : "fell"} ${changePercent.toFixed(2)}% at the next close.`;
+    renderAviationStockGame();
+  }
+  function restartAviationStockGame() {
+    aviationStockGame.score = 0;
+    aviationStockGame.rounds = 0;
+    aviationStockGame.startIndex = -1;
+    aviationStockGame.lastCorrect = false;
+    if (aviationStockGame.prices.length) startAviationStockRound();
+    else {
+      $("aviation-stock-score").textContent = "0";
+      $("aviation-stock-rounds").textContent = "0";
+      loadAviationStockData();
     }
   }
   function loadSpotifyEmbed() {
@@ -4300,6 +4486,7 @@
     if (pageId === "games-page") {
       resizeFlightGame();
       queueFlightGameFrame();
+      if (!aviationStockGame.loaded && !aviationStockGame.loading) loadAviationStockData();
     } else if (flightGameFrame) {
       cancelAnimationFrame(flightGameFrame);
       flightGameFrame = 0;
@@ -4515,6 +4702,29 @@
   $("radio-player").addEventListener("durationchange", updateRadioControls);
   $("quiz-mode").addEventListener("change", startAirportQuiz);
   $("quiz-next").addEventListener("click", advanceQuiz);
+  $("aviation-stock-company").addEventListener("change", () => {
+    aviationStockGame.companyId = $("aviation-stock-company").value;
+    aviationStockGame.company = null;
+    aviationStockGame.dataType = "";
+    aviationStockGame.prices = [];
+    aviationStockGame.history = [];
+    aviationStockGame.nextPrice = null;
+    aviationStockGame.revealed = false;
+    aviationStockGame.loaded = false;
+    aviationStockGame.message = "Loading historical price data…";
+    $("aviation-stock-data-label").textContent = "Loading price data…";
+    $("aviation-stock-source").textContent = "";
+    $("aviation-stock-company-name").textContent = "Loading company…";
+    $("aviation-stock-ticker").textContent = "";
+    $("aviation-stock-current-price").textContent = "";
+    $("aviation-stock-chart").replaceChildren();
+    $("aviation-stock-feedback").textContent = aviationStockGame.message;
+    loadAviationStockData();
+  });
+  $("aviation-stock-rise").addEventListener("click", () => predictAviationStock("rise"));
+  $("aviation-stock-fall").addEventListener("click", () => predictAviationStock("fall"));
+  $("aviation-stock-next").addEventListener("click", startAviationStockRound);
+  $("aviation-stock-restart").addEventListener("click", restartAviationStockGame);
   $("collision-solo-start").addEventListener("click", () => startCollisionGame("/api/games/collision/solo"));
   $("collision-room-create").addEventListener("click", () => startCollisionGame("/api/games/collision/rooms"));
   $("collision-room-join").addEventListener("click", () => {
