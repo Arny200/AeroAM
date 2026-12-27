@@ -643,7 +643,8 @@ select:hover,select:focus-visible{border-color:var(--accent);outline:none}
   .focus-flight-progress,.focus-flight-plane{transition:none}
 }
 
-html{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+html{scroll-behavior:smooth;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+*{-webkit-overflow-scrolling:touch}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:99px;background:var(--line);background-clip:padding-box}
