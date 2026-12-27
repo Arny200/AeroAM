@@ -502,7 +502,7 @@ select{color-scheme:dark}
 
 select{
   min-height:38px;
-  padding:0 36px 0 12px;
+  padding:0 36px;
   border:1px solid var(--line);
   border-radius:10px;
   background-color:var(--panel-2);
@@ -511,8 +511,12 @@ select{
   background-position:right 12px center;
   color:var(--text);
   appearance:none;
+  justify-content:center;
+  text-align:center;
+  text-align-last:center;
   transition:border-color .18s ease,background-color .18s ease;
 }
+select option{text-align:center}
 select:hover,select:focus-visible{border-color:var(--accent);outline:none}
 .setting-row input[type=checkbox]:checked::after{background:#fff}
 .theme-amoled .setting-row input[type=checkbox]:checked::after{background:#000}
@@ -774,11 +778,10 @@ option{background:var(--panel);color:var(--text)}
 @keyframes plane-appear{from{opacity:0}to{opacity:1}}
 @keyframes plane-scale-in{from{transform:scale(.84)}to{transform:scale(1)}}
 @supports selector(select::picker(select)){
-  select{appearance:base-select}
+  select{appearance:base-select;justify-content:center;padding:0 36px}
   select::picker(select){appearance:base-select;border:1px solid var(--line);border-radius:12px;padding:5px;background:var(--panel);color:var(--text);box-shadow:0 14px 36px #0005;opacity:0;transform:translateY(-5px) scale(.99);transition:opacity .16s ease,transform .18s ease,overlay .16s allow-discrete,display .16s allow-discrete}
   select:open::picker(select){opacity:1;transform:translateY(0) scale(1)}
-  select::picker-icon{transition:transform .18s ease}
-  select:open::picker-icon{transform:rotate(180deg)}
+  select::picker-icon{display:none}
   option{min-height:36px;border-radius:7px;padding:8px 10px}
 }
 @media(max-width:760px){
@@ -833,8 +836,6 @@ option{background:var(--panel);color:var(--text)}
 .admin-page-row strong{font:10px var(--mono)}
 .admin-visitor-row{grid-template-columns:minmax(100px,.6fr) minmax(120px,1fr) minmax(150px,1.3fr);font-size:9px;color:var(--muted)}
 .admin-visitor-last{text-align:right}
-select{text-align:center;text-align-last:center}
-select option{text-align:center}
 @media(max-width:760px){
   .admin-analytics-grid{grid-template-columns:1fr}
   .admin-metric-grid,.admin-period-grid{gap:7px}
