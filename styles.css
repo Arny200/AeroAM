@@ -794,7 +794,7 @@ option{background:var(--panel);color:var(--text)}
 @media(prefers-reduced-motion:reduce){
   .focus-flight-card,.focus-flight-route-progress{transition:none}
 }
-.column-menu-heading{min-height:34px;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 8px;border-bottom:1px solid var(--line);margin:0 0 4px;color:var(--muted);font:500 9px var(--mono);letter-spacing:1px}
+.column-menu-heading{min-height:34px;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.2;padding:0 8px;border-bottom:1px solid var(--line);margin:0 0 4px;color:var(--muted);font:500 9px var(--mono);letter-spacing:1px}
 .android-downloads{max-width:760px;margin:0 auto 14px;min-height:0;padding:22px}
 .android-downloads h2,.admin-analytics-grid h3,.admin-recent-card h3{margin:6px 0;font:600 16px Manrope,sans-serif}
 .android-downloads p{margin:0;color:var(--muted);font-size:11px}
@@ -833,6 +833,8 @@ option{background:var(--panel);color:var(--text)}
 .admin-page-row strong{font:10px var(--mono)}
 .admin-visitor-row{grid-template-columns:minmax(100px,.6fr) minmax(120px,1fr) minmax(150px,1.3fr);font-size:9px;color:var(--muted)}
 .admin-visitor-last{text-align:right}
+select{text-align:center;text-align-last:center}
+select option{text-align:center}
 @media(max-width:760px){
   .admin-analytics-grid{grid-template-columns:1fr}
   .admin-metric-grid,.admin-period-grid{gap:7px}
