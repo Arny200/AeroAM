@@ -39,6 +39,10 @@
   let quizPlayerIndex = 0;
   let quizTimer;
   let quizSeconds = 20;
+  let flightGameFrame = 0;
+  const flightGame = { status: "ready", score: 0, y: 0, velocity: 0, pipes: [], width: 0, height: 0, lastTimestamp: 0 };
+  const aircraftIconPath = "M21.5 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13.5 19v-5.5z";
+  const flightGamePlanePath = new Path2D(aircraftIconPath);
   let currentQuizMode = "icao";
   let quizPendingScores = [];
   let weatherData = null;
@@ -796,7 +800,7 @@
   function markerMarkup(flight, selected = false) {
     const nearUser = distanceKm(flight) <= 50;
     const marker = el("div", `plane-glyph${selected ? " selected" : ""}${nearUser ? " near-user" : ""}`);
-    marker.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.5 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13.5 19v-5.5z"/></svg>';
+    marker.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${aircraftIconPath}"/></svg>`;
     if (settings.labels && map?.getZoom() >= 7) marker.appendChild(el("span", "plane-label", flight.callsign || flight.icao));
     return marker;
   }
@@ -1898,6 +1902,163 @@
       startQuizRound();
     }
     $("quiz-next").classList.remove("active");
+  }
+
+  function resizeFlightGame() {
+    const canvas = $("flight-game-canvas");
+    if (!canvas) return;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (!width || !height) return;
+    const previousWidth = flightGame.width;
+    const previousHeight = flightGame.height;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const context = canvas.getContext("2d");
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    if (previousWidth && previousHeight) {
+      flightGame.y *= height / previousHeight;
+      flightGame.pipes.forEach((pipe) => {
+        pipe.x *= width / previousWidth;
+        pipe.gapY *= height / previousHeight;
+      });
+    } else {
+      flightGame.y = height / 2;
+    }
+    flightGame.width = width;
+    flightGame.height = height;
+    drawFlightGame();
+  }
+
+  function drawFlightGame() {
+    const canvas = $("flight-game-canvas");
+    if (!canvas || !flightGame.width || !flightGame.height) return;
+    const context = canvas.getContext("2d");
+    const style = getComputedStyle(canvas);
+    const width = flightGame.width;
+    const height = flightGame.height;
+    const planeX = width * 0.24;
+    const pipeWidth = Math.max(42, Math.min(62, width * 0.12));
+    const gap = Math.min(height * 0.46, Math.max(105, height * 0.34));
+    const planeRadius = 10;
+    context.clearRect(0, 0, width, height);
+    context.fillStyle = style.getPropertyValue("--panel-2").trim();
+    context.fillRect(0, 0, width, height);
+    context.strokeStyle = style.getPropertyValue("--line").trim();
+    context.lineWidth = 1;
+    context.setLineDash([3, 8]);
+    context.beginPath();
+    context.moveTo(0, height / 2);
+    context.lineTo(width, height / 2);
+    context.stroke();
+    context.setLineDash([]);
+    for (const pipe of flightGame.pipes) {
+      const topHeight = pipe.gapY - gap / 2;
+      const bottomY = pipe.gapY + gap / 2;
+      context.fillStyle = style.getPropertyValue("--panel").trim();
+      context.strokeStyle = style.getPropertyValue("--line").trim();
+      context.fillRect(pipe.x, 0, pipeWidth, topHeight);
+      context.strokeRect(pipe.x + 0.5, 0.5, pipeWidth - 1, topHeight - 1);
+      context.fillRect(pipe.x, bottomY, pipeWidth, height - bottomY);
+      context.strokeRect(pipe.x + 0.5, bottomY + 0.5, pipeWidth - 1, height - bottomY - 1);
+      context.fillStyle = style.getPropertyValue("--line").trim();
+      context.fillRect(pipe.x - 3, topHeight - 5, pipeWidth + 6, 5);
+      context.fillRect(pipe.x - 3, bottomY, pipeWidth + 6, 5);
+    }
+    context.save();
+    context.translate(planeX, flightGame.y);
+    context.rotate(Math.PI / 2 + Math.max(-0.55, Math.min(0.8, flightGame.velocity / Math.max(height, 1))));
+    context.scale(1.15, 1.15);
+    context.translate(-12, -12);
+    context.fillStyle = style.getPropertyValue("--accent").trim();
+    context.fill(flightGamePlanePath);
+    context.restore();
+    if (flightGame.status !== "running") {
+      context.fillStyle = style.getPropertyValue("--text").trim();
+      context.textAlign = "center";
+      context.font = "600 13px 'DM Sans', sans-serif";
+      context.fillText(flightGame.status === "over" ? "Flight ended" : "Ready for takeoff", width / 2, height / 2 - 8);
+      context.fillStyle = style.getPropertyValue("--muted").trim();
+      context.font = "11px 'DM Sans', sans-serif";
+      context.fillText(flightGame.status === "over" ? "Restart to fly again" : "Tap or press Space to fly", width / 2, height / 2 + 13);
+    }
+    $("flight-game-score").textContent = String(flightGame.score);
+    $("flight-game-restart").textContent = flightGame.status === "running" ? "Restart flight" : flightGame.status === "over" ? "Fly again" : "Start flight";
+  }
+
+  function queueFlightGameFrame() {
+    if (flightGame.status === "running" && $("games-page").classList.contains("active") && !flightGameFrame) {
+      flightGameFrame = requestAnimationFrame(updateFlightGame);
+    }
+  }
+
+  function startFlightGame() {
+    resizeFlightGame();
+    flightGame.status = "running";
+    flightGame.score = 0;
+    flightGame.velocity = 0;
+    flightGame.y = flightGame.height / 2;
+    flightGame.pipes = [];
+    flightGame.lastTimestamp = 0;
+    $("flight-game-status").textContent = "Flight in progress";
+    drawFlightGame();
+    queueFlightGameFrame();
+  }
+
+  function flapFlightGame() {
+    if (flightGame.status !== "running") startFlightGame();
+    flightGame.velocity = -flightGame.height * 0.68;
+    drawFlightGame();
+  }
+
+  function updateFlightGame(timestamp) {
+    flightGameFrame = 0;
+    if (!flightGame.width || !$("games-page").classList.contains("active") || flightGame.status !== "running") {
+      flightGame.lastTimestamp = 0;
+      return;
+    }
+    const delta = flightGame.lastTimestamp ? Math.min((timestamp - flightGame.lastTimestamp) / 1000, 0.04) : 0;
+    flightGame.lastTimestamp = timestamp;
+    const { width, height } = flightGame;
+    const planeX = width * 0.24;
+    const planeRadius = 10;
+    const gap = Math.min(height * 0.46, Math.max(105, height * 0.34));
+    const pipeWidth = Math.max(42, Math.min(62, width * 0.12));
+    flightGame.velocity += height * 1.9 * delta;
+    flightGame.y += flightGame.velocity * delta;
+    if (!flightGame.pipes.length || flightGame.pipes[flightGame.pipes.length - 1].x < width * 0.37) {
+      const margin = Math.max(25, height * 0.09);
+      const lowest = margin + gap / 2;
+      const highest = height - margin - gap / 2;
+      flightGame.pipes.push({
+        x: width + pipeWidth,
+        gapY: lowest + Math.random() * Math.max(1, highest - lowest),
+        scored: false
+      });
+    }
+    const speed = Math.max(105, width * 0.34);
+    for (const pipe of flightGame.pipes) {
+      pipe.x -= speed * delta;
+      if (!pipe.scored && pipe.x + pipeWidth < planeX) {
+        pipe.scored = true;
+        flightGame.score += 1;
+      }
+      const overlapsPlane = pipe.x < planeX + planeRadius && pipe.x + pipeWidth > planeX - planeRadius;
+      if (overlapsPlane && (flightGame.y - planeRadius < pipe.gapY - gap / 2 || flightGame.y + planeRadius > pipe.gapY + gap / 2)) {
+        flightGame.status = "over";
+      }
+    }
+    flightGame.pipes = flightGame.pipes.filter((pipe) => pipe.x + pipeWidth >= 0);
+    if (flightGame.y < planeRadius || flightGame.y > height - planeRadius) flightGame.status = "over";
+    if (flightGame.status === "over") {
+      $("flight-game-status").textContent = `Flight over · Score ${flightGame.score}`;
+      flightGame.lastTimestamp = 0;
+      drawFlightGame();
+      return;
+    }
+    drawFlightGame();
+    queueFlightGameFrame();
   }
 
   function shuffle(items) {
@@ -3076,7 +3237,7 @@
       "log-page": ["YOUR TRAVEL HISTORY", "Flight Log"],
       "ar-page": ["LOOK UP AND DISCOVER", "AR Mode"],
       "tools-page": ["USEFUL AVIATION TOOLS", "Tools"],
-      "games-page": ["AIRPORT KNOWLEDGE", "Airport quiz"],
+      "games-page": ["AEROAM GAMES", "Games"],
       "incidents-page": ["EXTERNAL AVIATION NEWS", "Incident feed"],
       "statistics-page": ["CURRENT MAP VIEW", "Live statistics"],
       "admin-page": ["PRIVATE · OWNER ONLY", "Website analytics"],
@@ -3084,6 +3245,14 @@
     };
     $("page-eyebrow").textContent = labels[pageId][0];
     $("page-title").textContent = labels[pageId][1];
+    if (pageId === "games-page") {
+      resizeFlightGame();
+      queueFlightGameFrame();
+    } else if (flightGameFrame) {
+      cancelAnimationFrame(flightGameFrame);
+      flightGameFrame = 0;
+      flightGame.lastTimestamp = 0;
+    }
     if (pageId !== lastAnalyticsPage) {
       lastAnalyticsPage = pageId;
       if (pageId !== "admin-page") {
@@ -3131,7 +3300,13 @@
   $("standby-button").addEventListener("click", () => setStandby(!settings.standby));
   $("standby-exit").addEventListener("click", () => setStandby(false));
   document.addEventListener("contextmenu", (event) => event.preventDefault());
-  document.addEventListener("keydown", (event) => { if (event.key === "Escape") { setStandby(false); closeSettings(); closeAccount(); closeDetails(); } });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { setStandby(false); closeSettings(); closeAccount(); closeDetails(); }
+    if (!$("games-page").classList.contains("active") || !["Space", "ArrowUp", "KeyW"].includes(event.code)) return;
+    if (event.target.closest("input,textarea,select,button,[contenteditable=true]")) return;
+    event.preventDefault();
+    flapFlightGame();
+  });
   $("zoom-in").addEventListener("click", () => map?.zoomIn());
   $("zoom-out").addEventListener("click", () => map?.zoomOut());
   $("fullscreen-button").addEventListener("click", toggleMapFullscreen);
@@ -3265,6 +3440,13 @@
   $("radio-player").addEventListener("durationchange", updateRadioControls);
   $("quiz-mode").addEventListener("change", startAirportQuiz);
   $("quiz-next").addEventListener("click", advanceQuiz);
+  $("flight-game-canvas").addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    $("flight-game-canvas").focus({ preventScroll: true });
+    flapFlightGame();
+  });
+  $("flight-game-flap").addEventListener("click", flapFlightGame);
+  $("flight-game-restart").addEventListener("click", startFlightGame);
   $("quiz-player-count").addEventListener("change", (event) => {
     settings.quizPlayerCount = Number(event.target.value);
     saveSettings();
@@ -3492,9 +3674,10 @@
   window.addEventListener("pagehide", stopAR);
   window.addEventListener("orientationchange", () => setTimeout(() => {
     map?.resize();
+    resizeFlightGame();
     refreshAircraft();
   }, 180));
-  window.addEventListener("resize", () => map?.resize());
+  window.addEventListener("resize", () => { map?.resize(); resizeFlightGame(); });
   syncSettingsControls();
   renderColumnMenu();
   renderStatistics();
