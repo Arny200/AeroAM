@@ -36,6 +36,29 @@ test("joining rejects a colour already in use and returns available colours", ()
   }
 });
 
+test("head-on contact awards a point to both pilots", async () => {
+  const host = rooms.createRoom({ name: "Host", color: "#8da8ff", origin });
+  let guest;
+  try {
+    guest = rooms.joinRoom(host.state.roomCode, { name: "Guest", color: "#d9ad7c" });
+    const hostPlayer = host.state.players.find((player) => player.id === host.state.you);
+    const guestPlayer = guest.state.players.find((player) => player.id === guest.state.you);
+    const dx = guestPlayer.x - hostPlayer.x;
+    const dy = guestPlayer.y - hostPlayer.y;
+    const distance = Math.hypot(dx, dy);
+    rooms.stepRoom(host.state.roomId, host.token, { x: dx / distance, y: dy / distance });
+    rooms.stepRoom(guest.state.roomId, guest.token, { x: -dx / distance, y: -dy / distance });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const hostAfter = rooms.getRoomState(host.state.roomId, host.token);
+    const guestAfter = rooms.getRoomState(guest.state.roomId, guest.token);
+    assert.ok(hostAfter.players.find((player) => player.id === hostAfter.you).score >= 1);
+    assert.ok(guestAfter.players.find((player) => player.id === guestAfter.you).score >= 1);
+  } finally {
+    if (guest) rooms.leaveRoom(guest.state.roomId, guest.token);
+    rooms.leaveRoom(host.state.roomId, host.token);
+  }
+});
+
 test("server applies validated input and removes rooms when their players leave", async () => {
   const session = rooms.createSolo({ name: "Solo", color: "#8da8ff", origin });
   let left = false;

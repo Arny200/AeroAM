@@ -64,6 +64,7 @@
   let collisionMapHome;
   let collisionMapPreviousCamera;
   let collisionLastScore = 0;
+  let collisionScoreFeedbackTimer;
   let collisionScoreboardSignature = "";
   const collisionMarkers = new Map();
   const collisionHeldDirections = new Set();
@@ -2138,6 +2139,25 @@
     if (status.textContent !== message) status.textContent = message;
   }
 
+  function clearCollisionScoreFeedback() {
+    clearTimeout(collisionScoreFeedbackTimer);
+    collisionScoreFeedbackTimer = undefined;
+    const feedback = $("collision-score-feedback");
+    feedback.classList.remove("visible");
+    feedback.textContent = "";
+  }
+
+  function showCollisionScoreFeedback(points, total) {
+    const feedback = $("collision-score-feedback");
+    feedback.textContent = `+${points} ${points === 1 ? "POINT" : "POINTS"} · SCORE ${total}`;
+    feedback.classList.add("visible");
+    clearTimeout(collisionScoreFeedbackTimer);
+    collisionScoreFeedbackTimer = setTimeout(() => {
+      feedback.classList.remove("visible");
+      collisionScoreFeedbackTimer = undefined;
+    }, 2200);
+  }
+
   function updateCollisionColorOptions(availableColors) {
     const available = new Set((availableColors || []).map((color) => color.value));
     const select = $("collision-aircraft-color");
@@ -2192,12 +2212,18 @@
     clearTimeout(refreshDebounceTimer);
     document.body.classList.add("collision-game-active");
     map.keyboard.disable();
+    map.scrollZoom.disable();
+    map.doubleClickZoom.disable();
+    map.touchZoomRotate.disable();
+    map.touchPitch.disable();
+    map.boxZoom.disable();
+    map.dragRotate.disable();
     setCollisionMapLayers(true);
     $("collision-map-stage").append(mapElement);
     requestAnimationFrame(() => {
       if (!collisionSession) return;
       map.resize();
-      map.flyTo({ center: [origin.lon, origin.lat], zoom: 11.8, duration: 750 });
+      map.flyTo({ center: [origin.lon, origin.lat], zoom: 11.8, bearing: 0, pitch: 0, duration: 750 });
     });
   }
 
@@ -2212,6 +2238,12 @@
       map.resize();
       if (previousCamera) map.jumpTo(previousCamera);
       map.keyboard.enable();
+      map.scrollZoom.enable();
+      map.doubleClickZoom.enable();
+      map.touchZoomRotate.enable();
+      map.touchPitch.enable();
+      map.boxZoom.enable();
+      map.dragRotate.enable();
       setCollisionMapLayers(false);
       renderAirportMarkers();
       renderAircraft();
@@ -2356,6 +2388,7 @@
       lastTimestamp: performance.now()
     };
     if (you.score > collisionLastScore) {
+      showCollisionScoreFeedback(you.score - collisionLastScore, you.score);
       unlockCollisionAchievement("first-impact");
       if (you.score >= 10) unlockCollisionAchievement("ten-points");
     }
@@ -2399,6 +2432,7 @@
     collisionLastSnapshotAt = 0;
     collisionPrediction = null;
     collisionScoreboardSignature = "";
+    clearCollisionScoreFeedback();
     collisionAchievementsUnlocked.add("first-flight");
     writeLocalList(collisionAchievementKey, [...collisionAchievementsUnlocked]);
     renderCollisionAchievements();
@@ -2548,6 +2582,7 @@
     collisionPositionFrame = null;
     collisionPrediction = null;
     collisionLastSnapshotAt = 0;
+    clearCollisionScoreFeedback();
     collisionHeldDirections.clear();
     if (notifyServer) {
       collisionApi(`/api/games/collision/rooms/${encodeURIComponent(session.roomId)}/leave`, {

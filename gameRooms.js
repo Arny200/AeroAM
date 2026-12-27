@@ -11,7 +11,7 @@ const worldSize = 1000;
 const aircraftBoundary = 18;
 const aircraftSpeed = 230;
 const aircraftAcceleration = 1800;
-const collisionRadius = 34;
+const collisionRadius = 76;
 const colorOptions = [
   { value: "#8da8ff", label: "Blue" },
   { value: "#d9ad7c", label: "Sand" },
