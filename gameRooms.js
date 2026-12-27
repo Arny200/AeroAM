@@ -356,7 +356,41 @@ function normalizeAtcAirport(value) {
       typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
     throw new GameRoomError(400, "invalid_airport", "Choose a valid airport with an ICAO code.");
   }
-  return { icao, name, country, lat: latitude, lon: longitude };
+  if (!Array.isArray(value.runways) || !value.runways.length) {
+    throw new GameRoomError(422, "runway_data_unavailable", "Choose an airport with published runway coordinates.");
+  }
+  const runways = value.runways.map((runway) => {
+    const leIdent = typeof runway.leIdent === "string" ? runway.leIdent.trim().slice(0, 8) : "";
+    const heIdent = typeof runway.heIdent === "string" ? runway.heIdent.trim().slice(0, 8) : "";
+    const points = [runway.leLat, runway.leLon, runway.heLat, runway.heLon];
+    if (!leIdent || !heIdent || !points.every(Number.isFinite) ||
+        Math.abs(runway.leLat) > 84.8 || Math.abs(runway.heLat) > 84.8 ||
+        Math.abs(runway.leLon) > 180 || Math.abs(runway.heLon) > 180 ||
+        (runway.leLat === runway.heLat && runway.leLon === runway.heLon)) {
+      throw new GameRoomError(400, "invalid_runway", "The selected airport has invalid runway coordinates.");
+    }
+    return {
+      leIdent, heIdent,
+      leLat: runway.leLat, leLon: runway.leLon,
+      heLat: runway.heLat, heLon: runway.heLon,
+      lengthFt: typeof runway.lengthFt === "number" && Number.isFinite(runway.lengthFt) ? runway.lengthFt : null
+    };
+  });
+  const endpoints = runways.flatMap((runway) => [
+    [runway.leLat, runway.leLon],
+    [runway.heLat, runway.heLon]
+  ]);
+  const longitudeVector = endpoints.reduce((vector, point) => {
+    const longitudeRadians = point[1] * Math.PI / 180;
+    vector.x += Math.cos(longitudeRadians);
+    vector.y += Math.sin(longitudeRadians);
+    return vector;
+  }, { x: 0, y: 0 });
+  return {
+    icao, name, country, lat: latitude, lon: longitude, runways,
+    mapLat: endpoints.reduce((sum, point) => sum + point[0], 0) / endpoints.length,
+    mapLon: Math.atan2(longitudeVector.y, longitudeVector.x) * 180 / Math.PI
+  };
 }
 
 function makeAtcRoom(mode) {
@@ -405,14 +439,28 @@ function addAtcPlayer(room, name, airport) {
   return { player, token };
 }
 
-function atcDirection(heading) {
-  const radians = heading * Math.PI / 180;
-  return { x: Math.sin(radians), y: -Math.cos(radians) };
+function atcWorldPoint(airport, latitude, longitude) {
+  const longitudeScale = Math.max(0.08, Math.cos(airport.lat * Math.PI / 180));
+  let longitudeDelta = longitude - airport.lon;
+  if (longitudeDelta > 180) longitudeDelta -= 360;
+  if (longitudeDelta < -180) longitudeDelta += 360;
+  return {
+    x: atcWorldSize / 2 + longitudeDelta * 111_320 * longitudeScale * atcWorldSize / atcWorldSpanMeters,
+    y: atcWorldSize / 2 - (latitude - airport.lat) * 111_320 * atcWorldSize / atcWorldSpanMeters
+  };
 }
 
-function airportRunwayHeading(icao) {
-  const value = [...icao].reduce((sum, character) => sum + character.charCodeAt(0), 0);
-  return [0, 90, 180, 270][value % 4];
+function runwayWorldGeometry(airport, runway) {
+  const le = atcWorldPoint(airport, runway.leLat, runway.leLon);
+  const he = atcWorldPoint(airport, runway.heLat, runway.heLon);
+  const length = Math.hypot(he.x - le.x, he.y - le.y);
+  if (length < 1) throw new GameRoomError(400, "invalid_runway", "A runway is too short to simulate.");
+  const direction = { x: (he.x - le.x) / length, y: (he.y - le.y) / length };
+  return { le, he, length, direction };
+}
+
+function atcHeading(direction) {
+  return (Math.atan2(direction.x, -direction.y) * 180 / Math.PI + 360) % 360;
 }
 
 function spawnAtcAircraft(player, type, now) {
@@ -420,32 +468,52 @@ function spawnAtcAircraft(player, type, now) {
   const id = randomUUID();
   const callsignPrefixes = ["AER", "SKY", "NTH", "JET", "AMX", "VLY"];
   const callsign = `${callsignPrefixes[index % callsignPrefixes.length]}${String(index + 21).padStart(3, "0")}`;
-  const runwayHeading = airportRunwayHeading(player.airport.icao);
+  const runwayIndex = Math.floor(index / 2) % player.airport.runways.length;
+  const runway = player.airport.runways[runwayIndex];
+  const geometry = runwayWorldGeometry(player.airport, runway);
+  const runwayPair = `${runway.leIdent}/${runway.heIdent}`;
   if (type === "arrival") {
-    const slot = Math.floor(index / 2) % 4;
-    const holdHeading = [0, 90, 180, 270][slot];
-    const direction = atcDirection(holdHeading);
+    const landingAtLe = index % 2 === 0;
+    const threshold = landingAtLe ? geometry.le : geometry.he;
+    const farThreshold = landingAtLe ? geometry.he : geometry.le;
+    const approachDirection = landingAtLe
+      ? geometry.direction
+      : { x: -geometry.direction.x, y: -geometry.direction.y };
     const holdCenter = {
-      x: atcWorldSize / 2 + direction.x * 260,
-      y: atcWorldSize / 2 + direction.y * 260
+      x: threshold.x - approachDirection.x * 250,
+      y: threshold.y - approachDirection.y * 250
     };
     const orbitAngle = index * 1.7;
     player.aircraft.push({
-      id, callsign, type, phase: "holding", x: holdCenter.x + Math.cos(orbitAngle) * 26,
-      y: holdCenter.y + Math.sin(orbitAngle) * 26, altitude: 4_500 + Math.floor(index / 8) * 1_200,
-      heading: (holdHeading + 90) % 360, holdCenter, holdRadius: 26, orbitAngle,
-      runwayHeading, createdAt: now
+      id, callsign, type, phase: "holding",
+      x: holdCenter.x + Math.cos(orbitAngle) * 26,
+      y: holdCenter.y + Math.sin(orbitAngle) * 26,
+      altitude: 4_500 + Math.floor(index / (player.airport.runways.length * 2)) * 1_200,
+      heading: atcHeading(approachDirection), holdCenter, holdRadius: 26, orbitAngle,
+      target: threshold, farThreshold, approachDirection,
+      runwayIdent: landingAtLe ? runway.leIdent : runway.heIdent,
+      runwayPair, runwayLength: geometry.length, runwayDirection: geometry.direction,
+      createdAt: now
     });
     return;
   }
-  const direction = atcDirection(runwayHeading);
+  const startsAtLe = index % 2 === 0;
+  const takeoffStart = startsAtLe ? geometry.le : geometry.he;
+  const takeoffEnd = startsAtLe ? geometry.he : geometry.le;
+  const takeoffDirection = startsAtLe
+    ? geometry.direction
+    : { x: -geometry.direction.x, y: -geometry.direction.y };
   const queueIndex = player.aircraft.filter((aircraft) => aircraft.type === "departure").length;
-  const queueDistance = 32 + queueIndex * 58;
+  const lateral = 8 + queueIndex * 38;
+  const perpendicular = { x: -takeoffDirection.y, y: takeoffDirection.x };
   player.aircraft.push({
     id, callsign, type, phase: "waiting",
-    x: atcWorldSize / 2 - direction.x * queueDistance,
-    y: atcWorldSize / 2 - direction.y * queueDistance,
-    altitude: 0, heading: runwayHeading, runwayHeading, createdAt: now
+    x: takeoffStart.x - takeoffDirection.x * 4 + perpendicular.x * lateral,
+    y: takeoffStart.y - takeoffDirection.y * 4 + perpendicular.y * lateral,
+    altitude: 0, heading: atcHeading(takeoffDirection),
+    takeoffStart, takeoffEnd, takeoffDirection,
+    runwayIdent: startsAtLe ? runway.leIdent : runway.heIdent,
+    runwayPair, runwayLength: geometry.length, createdAt: now
   });
 }
 
@@ -576,16 +644,16 @@ function issueAtcClearance(roomId, token, { aircraftId, clearance } = {}) {
   if (!aircraft) throw new GameRoomError(404, "aircraft_not_found", "Select an active aircraft first.");
   if (clearance === "land" && aircraft.type === "arrival" && aircraft.phase === "holding") {
     aircraft.phase = "landing";
-    aircraft.target = { x: atcWorldSize / 2, y: atcWorldSize / 2 };
     aircraft.approachDistance = Math.hypot(aircraft.x - aircraft.target.x, aircraft.y - aircraft.target.y);
   } else if (clearance === "takeoff" && aircraft.type === "departure" && aircraft.phase === "waiting") {
-    aircraft.phase = "takeoff-roll";
+    aircraft.phase = "taxiing";
+    aircraft.target = aircraft.takeoffStart;
   } else if (clearance === "go-around" && aircraft.type === "arrival" && aircraft.phase === "landing") {
-    const direction = atcDirection(aircraft.heading);
     aircraft.phase = "go-around";
+    aircraft.goAroundStage = "missed";
     aircraft.target = {
-      x: atcWorldSize / 2 + direction.x * 360,
-      y: atcWorldSize / 2 + direction.y * 360
+      x: aircraft.farThreshold.x + aircraft.approachDirection.x * 170,
+      y: aircraft.farThreshold.y + aircraft.approachDirection.y * 170
     };
   } else {
     throw new GameRoomError(409, "invalid_clearance", "That clearance is not available for the selected aircraft.");
@@ -640,35 +708,50 @@ function moveAtcAircraft(aircraft, player, deltaSeconds) {
     const landed = moveToward(aircraft.target, atcAircraftSpeed);
     const remaining = Math.hypot(aircraft.x - aircraft.target.x, aircraft.y - aircraft.target.y);
     aircraft.altitude = Math.min(aircraft.altitude, remaining * 18);
-    if (landed || remaining < 5) {
+    if (landed || remaining < 1) {
+      aircraft.phase = "landing-roll";
+      aircraft.target = aircraft.farThreshold;
+      aircraft.altitude = 0;
+      aircraft.heading = atcHeading(aircraft.approachDirection);
+    }
+  } else if (aircraft.phase === "landing-roll") {
+    if (moveToward(aircraft.target, atcAircraftSpeed * 0.45)) {
       player.score += 1;
       return false;
     }
   } else if (aircraft.phase === "go-around") {
     const complete = moveToward(aircraft.target, atcAircraftSpeed * 1.15);
-    aircraft.altitude = Math.min(5_000, aircraft.altitude + 450 * deltaSeconds);
+    aircraft.altitude = Math.min(5_000, aircraft.altitude + 600 * deltaSeconds);
     if (complete) {
-      const direction = atcDirection(aircraft.heading);
-      aircraft.holdCenter = {
-        x: atcWorldSize / 2 + direction.x * 260,
-        y: atcWorldSize / 2 + direction.y * 260
-      };
-      aircraft.holdRadius = 26;
-      aircraft.orbitAngle = Math.atan2(aircraft.y - aircraft.holdCenter.y, aircraft.x - aircraft.holdCenter.x);
-      aircraft.phase = "holding";
+      if (aircraft.goAroundStage === "missed") {
+        aircraft.goAroundStage = "rejoin";
+        aircraft.target = aircraft.holdCenter;
+      } else {
+        aircraft.orbitAngle = Math.atan2(aircraft.y - aircraft.holdCenter.y, aircraft.x - aircraft.holdCenter.x);
+        aircraft.phase = "holding";
+        aircraft.goAroundStage = undefined;
+        aircraft.target = undefined;
+      }
+    }
+  } else if (aircraft.phase === "taxiing") {
+    aircraft.altitude = 0;
+    if (moveToward(aircraft.target, atcAircraftSpeed * 0.6)) {
+      aircraft.phase = "takeoff-roll";
+      aircraft.target = aircraft.takeoffEnd;
+      aircraft.heading = atcHeading(aircraft.takeoffDirection);
     }
   } else if (aircraft.phase === "takeoff-roll") {
-    const direction = atcDirection(aircraft.runwayHeading);
-    const runwayCenter = { x: atcWorldSize / 2, y: atcWorldSize / 2 };
-    if (moveToward(runwayCenter, atcAircraftSpeed * 1.6)) aircraft.phase = "departure";
-    aircraft.heading = aircraft.runwayHeading;
-    aircraft.direction = direction;
+    aircraft.altitude = 0;
+    if (moveToward(aircraft.target, atcAircraftSpeed * 0.8)) {
+      aircraft.phase = "departure";
+      aircraft.target = {
+        x: aircraft.takeoffEnd.x + aircraft.takeoffDirection.x * 230,
+        y: aircraft.takeoffEnd.y + aircraft.takeoffDirection.y * 230
+      };
+    }
   } else if (aircraft.phase === "departure") {
-    const direction = aircraft.direction || atcDirection(aircraft.runwayHeading);
-    aircraft.x += direction.x * atcAircraftSpeed * deltaSeconds;
-    aircraft.y += direction.y * atcAircraftSpeed * deltaSeconds;
     aircraft.altitude = Math.min(10_000, aircraft.altitude + 600 * deltaSeconds);
-    if (Math.hypot(aircraft.x - atcWorldSize / 2, aircraft.y - atcWorldSize / 2) > 330) {
+    if (moveToward(aircraft.target, atcAircraftSpeed * 1.1)) {
       player.score += 1;
       return false;
     }

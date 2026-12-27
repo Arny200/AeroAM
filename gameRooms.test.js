@@ -5,8 +5,14 @@ const assert = require("node:assert/strict");
 const rooms = require("./gameRooms");
 
 const origin = { lat: 51.8985, lon: -8.4756 };
-const corkAirport = { icao: "EICK", name: "Cork Airport", country: "Ireland", lat: 51.849, lon: -8.491 };
-const heathrowAirport = { icao: "EGLL", name: "London Heathrow Airport", country: "United Kingdom", lat: 51.47, lon: -0.4543 };
+const corkAirport = {
+  icao: "EICK", name: "Cork Airport", country: "Ireland", lat: 51.849, lon: -8.491,
+  runways: [{ leIdent: "17", heIdent: "35", leLat: 51.847, leLon: -8.499, heLat: 51.86, heLon: -8.48, lengthFt: 7000 }]
+};
+const heathrowAirport = {
+  icao: "EGLL", name: "London Heathrow Airport", country: "United Kingdom", lat: 51.47, lon: -0.4543,
+  runways: [{ leIdent: "09L", heIdent: "27R", leLat: 51.464, leLon: -0.49, heLat: 51.477, heLon: -0.42, lengthFt: 12_000 }]
+};
 
 test("private rooms receive unique codes and expose no player tokens", () => {
   const first = rooms.createRoom({ name: "Aero", color: "#8da8ff", origin });
@@ -103,6 +109,14 @@ test("ATC singleplayer validates an airport and applies landing, go-around, and 
     );
 
     const arrival = session.state.traffic.find((aircraft) => aircraft.type === "arrival");
+    const longitudeScale = Math.cos(corkAirport.lat * Math.PI / 180);
+    const expectedLandingX = 500 + (corkAirport.runways[0].leLon - corkAirport.lon) *
+      111_320 * longitudeScale * 1000 / 30_000;
+    const expectedLandingY = 500 - (corkAirport.runways[0].leLat - corkAirport.lat) *
+      111_320 * 1000 / 30_000;
+    assert.equal(arrival.runwayIdent, "17");
+    assert.ok(Math.abs(arrival.target.x - expectedLandingX) < 1);
+    assert.ok(Math.abs(arrival.target.y - expectedLandingY) < 1);
     let state = rooms.issueAtcClearance(session.state.roomId, session.token, {
       aircraftId: arrival.id, clearance: "land"
     });
@@ -116,11 +130,36 @@ test("ATC singleplayer validates an airport and applies landing, go-around, and 
     state = rooms.issueAtcClearance(session.state.roomId, session.token, {
       aircraftId: departure.id, clearance: "takeoff"
     });
-    assert.equal(state.traffic.find((aircraft) => aircraft.id === departure.id).phase, "takeoff-roll");
+    const clearedDeparture = state.traffic.find((aircraft) => aircraft.id === departure.id);
+    const expectedTakeoffX = 500 + (corkAirport.runways[0].heLon - corkAirport.lon) *
+      111_320 * longitudeScale * 1000 / 30_000;
+    assert.equal(clearedDeparture.phase, "taxiing");
+    assert.equal(clearedDeparture.runwayIdent, "35");
+    assert.ok(Math.abs(clearedDeparture.target.x - expectedTakeoffX) < 1);
     assert.throws(
       () => rooms.createAtcSolo({ name: "Invalid", airport: { ...corkAirport, icao: "XXX" } }),
       { code: "invalid_airport" }
     );
+  } finally {
+    rooms.leaveAtcRoom(session.state.roomId, session.token);
+  }
+});
+
+test("ATC airport centering handles runway endpoints across the antimeridian", () => {
+  const session = rooms.createAtcSolo({
+    name: "Controller",
+    airport: {
+      icao: "AAAA", name: "Dateline Airport", country: "International",
+      lat: 0, lon: 179.99,
+      runways: [{
+        leIdent: "09", heIdent: "27",
+        leLat: 0, leLon: 179.98, heLat: 0, heLon: -179.99
+      }]
+    }
+  });
+  try {
+    const longitudeDifference = ((session.state.airport.mapLon - 179.995 + 540) % 360) - 180;
+    assert.ok(Math.abs(longitudeDifference) < 0.001);
   } finally {
     rooms.leaveAtcRoom(session.state.roomId, session.token);
   }

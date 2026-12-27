@@ -2323,7 +2323,11 @@
   function mountAtcMap(airport) {
     atcMapView = "approach";
     updateAtcMapViewButtons();
-    mountGameMap(airport, $("atc-map-stage"), "atc-game-active", atcMapZooms[atcMapView], () => Boolean(atcSession));
+    mountGameMap({
+      ...airport,
+      lat: airport.mapLat ?? airport.lat,
+      lon: airport.mapLon ?? airport.lon
+    }, $("atc-map-stage"), "atc-game-active", atcMapZooms[atcMapView], () => Boolean(atcSession));
   }
 
   function restoreAtcMap() {
@@ -2343,7 +2347,11 @@
     atcMapView = view;
     updateAtcMapViewButtons();
     const airport = atcSession.state.airport;
-    map?.easeTo({ center: [airport.lon, airport.lat], zoom: atcMapZooms[view], duration: 450 });
+    map?.easeTo({ center: atcMapCenter(airport), zoom: atcMapZooms[view], duration: 450 });
+  }
+
+  function atcMapCenter(airport) {
+    return [airport.mapLon ?? airport.lon, airport.mapLat ?? airport.lat];
   }
 
   function collisionPlayerPositions(state) {
@@ -2793,13 +2801,20 @@
   }
 
   function atcPhaseLabel(aircraft) {
-    if (aircraft.phase === "holding") return "Holding · awaiting landing";
-    if (aircraft.phase === "landing") return "On final · cleared to land";
-    if (aircraft.phase === "go-around") return "Go-around · climbing";
-    if (aircraft.phase === "waiting") return "At taxi hold · awaiting take-off";
-    if (aircraft.phase === "takeoff-roll") return "Take-off roll";
-    if (aircraft.phase === "departure") return "Departing";
+    const runway = aircraft.runwayIdent ? ` · RWY ${aircraft.runwayIdent}` : "";
+    if (aircraft.phase === "holding") return `Holding · awaiting landing${runway}`;
+    if (aircraft.phase === "landing") return `Approach · cleared to land${runway}`;
+    if (aircraft.phase === "landing-roll") return `GROUND · landing roll${runway}`;
+    if (aircraft.phase === "go-around") return `Go-around · climbing${runway}`;
+    if (aircraft.phase === "waiting") return `GROUND · holding short${runway}`;
+    if (aircraft.phase === "taxiing") return `GROUND · taxiing${runway}`;
+    if (aircraft.phase === "takeoff-roll") return `GROUND · take-off roll${runway}`;
+    if (aircraft.phase === "departure") return `Airborne · departing${runway}`;
     return aircraft.phase;
+  }
+
+  function isAtcGroundAircraft(aircraft) {
+    return ["waiting", "taxiing", "takeoff-roll", "landing-roll"].includes(aircraft.phase);
   }
 
   function selectAtcAircraft(aircraftId) {
@@ -2816,7 +2831,7 @@
     element.append(symbol, el("span", "atc-map-airport-label", `${airport.icao} · ${airport.name}`));
     element.setAttribute("aria-hidden", "true");
     atcAirportMarker = new maplibregl.Marker({ element, anchor: "center" })
-      .setLngLat([airport.lon, airport.lat]).addTo(map);
+      .setLngLat(atcMapCenter(airport)).addTo(map);
   }
 
   function renderAtcMarkers(state) {
@@ -2849,7 +2864,13 @@
         marker.setLngLat(atcCoordinates(state.airport, aircraft.x, aircraft.y));
         marker.setRotation(aircraft.heading || 0);
       }
-      marker.getElement().classList.toggle("selected", aircraft.id === atcSelectedAircraftId);
+      const element = marker.getElement();
+      const ground = isAtcGroundAircraft(aircraft);
+      element.classList.toggle("selected", aircraft.id === atcSelectedAircraftId);
+      element.classList.toggle("ground", ground);
+      const label = element.querySelector(".atc-aircraft-callsign");
+      const callsignLabel = ground ? `${aircraft.callsign} · GND` : aircraft.callsign;
+      if (label.textContent !== callsignLabel) label.textContent = callsignLabel;
     }
   }
 
@@ -2913,7 +2934,7 @@
     }
 
     const trafficSignature = JSON.stringify(state.traffic.map((aircraft) => [
-      aircraft.id, aircraft.phase, Math.floor(aircraft.altitude / 500), aircraft.type === "arrival",
+      aircraft.id, aircraft.phase, aircraft.runwayIdent, Math.floor(aircraft.altitude / 500), aircraft.type === "arrival",
       aircraft.id === atcSelectedAircraftId
     ]));
     const trafficList = $("atc-traffic-list");
@@ -2925,13 +2946,16 @@
         row.setAttribute("aria-pressed", String(aircraft.id === atcSelectedAircraftId));
         const name = el("span", "");
         name.append(el("strong", "", aircraft.callsign), el("small", "", atcPhaseLabel(aircraft)));
-        row.append(name, el("span", "", aircraft.type === "arrival"
-          ? `${Math.round(aircraft.altitude)} ft` : "DEP"));
+        row.append(name, el("span", "", isAtcGroundAircraft(aircraft) ? "GND" : `${Math.round(aircraft.altitude)} ft`));
         row.addEventListener("click", () => selectAtcAircraft(aircraft.id));
         return row;
       }) : [el("p", "atc-traffic-empty", state.phase === "playing" ? "Waiting for simulated traffic…" : "Traffic will appear when the game starts.")]));
     }
     const canIssue = state.phase === "playing" && state.alive && Boolean(selected);
+    $("atc-land").textContent = selected?.type === "arrival"
+      ? `Clear to land RWY ${selected.runwayIdent}` : "Clear to land";
+    $("atc-takeoff").textContent = selected?.type === "departure"
+      ? `Clear for take-off RWY ${selected.runwayIdent}` : "Clear for take-off";
     $("atc-land").disabled = !canIssue || selected.type !== "arrival" || selected.phase !== "holding";
     $("atc-takeoff").disabled = !canIssue || selected.type !== "departure" || selected.phase !== "waiting";
     $("atc-go-around").disabled = !canIssue || selected.type !== "arrival" || selected.phase !== "landing";
@@ -3043,7 +3067,9 @@
         body: { aircraftId: aircraft.id, clearance }
       });
       renderAtcState(state);
-      $("atc-clearance-message").textContent = `${clearance === "go-around" ? "Go-around" : clearance === "takeoff" ? "Take-off" : "Landing"} clearance issued · ${aircraft.callsign}.`;
+      const clearanceName = clearance === "go-around" ? "Go-around" : clearance === "takeoff" ? "Take-off" : "Landing";
+      $("atc-clearance-message").textContent =
+        `${clearanceName} clearance issued · ${aircraft.callsign} · RWY ${aircraft.runwayIdent}.`;
     } catch (error) {
       console.error("Could not issue the ATC clearance.", error);
       $("atc-clearance-message").textContent = error.message || "Clearance could not be issued.";

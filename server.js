@@ -45,6 +45,8 @@ const geocodeCache = new Map();
 const geocodePending = new Map();
 let airportDataset;
 let airportDatasetRequest;
+let runwayDataset;
+let runwayDatasetRequest;
 const radioCache = { expiresAt: 0, stations: [] };
 const incidentCache = { expiresAt: 0, incidents: [] };
 let issCache;
@@ -698,28 +700,30 @@ app.post("/api/games/collision/rooms/:roomId/leave", (request, response) => {
   }
 });
 
-app.post("/api/games/atc/solo", (request, response) => {
+app.post("/api/games/atc/solo", async (request, response) => {
   try {
     response.setHeader("Cache-Control", "no-store");
-    return response.json(collisionRooms.createAtcSolo(request.body || {}));
+    return response.json(collisionRooms.createAtcSolo(await atcGameBody(request.body || {})));
   } catch (error) {
     return gameRoomFailure(response, error, "Creating an ATC game");
   }
 });
 
-app.post("/api/games/atc/rooms", (request, response) => {
+app.post("/api/games/atc/rooms", async (request, response) => {
   try {
     response.setHeader("Cache-Control", "no-store");
-    return response.status(201).json(collisionRooms.createAtcRoomSession(request.body || {}));
+    return response.status(201).json(collisionRooms.createAtcRoomSession(await atcGameBody(request.body || {})));
   } catch (error) {
     return gameRoomFailure(response, error, "Creating an ATC room");
   }
 });
 
-app.post("/api/games/atc/rooms/:roomId/join", (request, response) => {
+app.post("/api/games/atc/rooms/:roomId/join", async (request, response) => {
   try {
     response.setHeader("Cache-Control", "no-store");
-    return response.json(collisionRooms.joinAtcRoom(request.params.roomId, request.body || {}));
+    return response.json(collisionRooms.joinAtcRoom(
+      request.params.roomId, await atcGameBody(request.body || {})
+    ));
   } catch (error) {
     return gameRoomFailure(response, error, "Joining an ATC room");
   }
@@ -821,6 +825,7 @@ async function getAirportDataset() {
       ["large_airport", "medium_airport", "small_airport", "heliport", "seaplane_base", "balloonport"].includes(record.type) &&
       record.name && Number.isFinite(Number(record.latitude_deg)) && Number.isFinite(Number(record.longitude_deg))
     ).map((record) => ({
+      ident: record.ident,
       name: record.name,
       lat: Number(record.latitude_deg),
       lon: Number(record.longitude_deg),
@@ -843,6 +848,89 @@ async function getAirportDataset() {
   } finally {
     airportDatasetRequest = undefined;
   }
+}
+
+async function getRunwayDataset() {
+  if (runwayDataset && runwayDataset.expiresAt > Date.now()) return runwayDataset;
+  if (runwayDatasetRequest) return runwayDatasetRequest;
+  runwayDatasetRequest = (async () => {
+    const response = await fetch(`${airportDataUrl}/runways.csv`, {
+      headers: { Accept: "text/csv", "User-Agent": "AeroAM/1.0" },
+      signal: AbortSignal.timeout(30_000)
+    });
+    if (!response.ok) throw new Error(`Runway dataset returned HTTP ${response.status}`);
+    const runwaysByAirport = new Map();
+    for (const record of parseCsv(await response.text())) {
+      if (["1", "yes", "true"].includes(String(record.closed || "").trim().toLowerCase())) continue;
+      const leLat = Number(record.le_latitude_deg);
+      const leLon = Number(record.le_longitude_deg);
+      const heLat = Number(record.he_latitude_deg);
+      const heLon = Number(record.he_longitude_deg);
+      if (!record.airport_ident ||
+          ![leLat, leLon, heLat, heLon].every(Number.isFinite) ||
+          Math.abs(leLat) > 85 || Math.abs(heLat) > 85 ||
+          Math.abs(leLon) > 180 || Math.abs(heLon) > 180 ||
+          (leLat === heLat && leLon === heLon)) continue;
+      const runways = runwaysByAirport.get(record.airport_ident) || [];
+      const lengthFt = Number(record.length_ft);
+      runways.push({
+        leIdent: record.le_ident || "LE",
+        heIdent: record.he_ident || "HE",
+        leLat, leLon, heLat, heLon,
+        lengthFt: Number.isFinite(lengthFt) && lengthFt > 0 ? lengthFt : null,
+        surface: record.surface || ""
+      });
+      runwaysByAirport.set(record.airport_ident, runways);
+    }
+    for (const [ident, runways] of runwaysByAirport) {
+      runwaysByAirport.set(ident, runways
+        .sort((first, second) => (second.lengthFt || 0) - (first.lengthFt || 0))
+        .slice(0, 8));
+    }
+    runwayDataset = { runwaysByAirport, expiresAt: Date.now() + 43_200_000 };
+    return runwayDataset;
+  })();
+  try {
+    return await runwayDatasetRequest;
+  } catch (error) {
+    if (runwayDataset) return runwayDataset;
+    throw error;
+  } finally {
+    runwayDatasetRequest = undefined;
+  }
+}
+
+async function atcGameBody(body) {
+  const icao = typeof body?.airport?.icao === "string" ? body.airport.icao.trim().toUpperCase() : "";
+  if (!/^[A-Z0-9]{4}$/.test(icao)) {
+    throw new collisionRooms.GameRoomError(400, "invalid_airport", "Choose a valid ICAO-coded airport.");
+  }
+  let airport;
+  let runways;
+  try {
+    const dataset = await getAirportDataset();
+    airport = dataset.airports.find((entry) => entry.icao === icao);
+    if (!airport) throw new collisionRooms.GameRoomError(400, "invalid_airport", "That airport is not in the AeroAM airport dataset.");
+    const runwayData = await getRunwayDataset();
+    runways = runwayData.runwaysByAirport.get(airport.ident) || [];
+  } catch (error) {
+    if (error instanceof collisionRooms.GameRoomError) throw error;
+    throw new collisionRooms.GameRoomError(503, "runway_data_unavailable", "Airport runway data is temporarily unavailable.");
+  }
+  if (!runways.length) {
+    throw new collisionRooms.GameRoomError(422, "runway_data_unavailable", "No runway coordinates are available for that airport. Choose another ICAO-coded airport.");
+  }
+  return {
+    ...body,
+    airport: {
+      icao: airport.icao,
+      name: airport.name,
+      country: airport.country,
+      lat: airport.lat,
+      lon: airport.lon,
+      runways
+    }
+  };
 }
 
 app.get("/api/iss", async (_request, response) => {
