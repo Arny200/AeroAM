@@ -126,7 +126,13 @@
             <p class="collision-status" id="atc-session-status" role="status" aria-live="polite">Connecting to room…</p>
             <div class="collision-scoreboard" id="atc-scoreboard" role="list" aria-label="ATC survival standings"></div>
             <div class="atc-game-arena">
-              <div class="collision-map-stage atc-map-stage" id="atc-map-stage" aria-label="ATC airport simulation map"></div>
+              <div class="collision-map-stage atc-map-stage" id="atc-map-stage" aria-label="ATC airport simulation map">
+                <div class="atc-map-views" id="atc-map-views" role="group" aria-label="Map view">
+                  <button type="button" data-atc-map-view="airport" aria-pressed="false">Airport</button>
+                  <button type="button" data-atc-map-view="approach" aria-pressed="true">Approach</button>
+                  <button type="button" data-atc-map-view="area" aria-pressed="false">Area</button>
+                </div>
+              </div>
               <aside class="atc-traffic-panel">
                 <div class="atc-traffic-heading"><span class="eyebrow">YOUR TRAFFIC</span><span id="atc-airport-label"></span></div>
                 <div class="atc-traffic-list" id="atc-traffic-list" role="list" aria-label="Active simulated aircraft"></div>

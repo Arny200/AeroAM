@@ -953,6 +953,14 @@ body.collision-game-active .plane-marker,body.collision-game-active .replay-airc
 .atc-map-stage #map{position:absolute;inset:0;width:100%;height:100%}
 body.atc-game-active .plane-marker,body.atc-game-active .replay-aircraft-marker,body.atc-game-active .iss-marker{display:none!important}
 body.atc-game-active .airport-marker{display:none!important}
+.atc-map-views{position:absolute;top:10px;right:10px;z-index:5;display:flex;gap:3px;padding:4px;border:1px solid var(--line);border-radius:9px;background:var(--panel);box-shadow:0 4px 14px #0004}
+.atc-map-views button{min-height:30px;padding:0 9px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);font:500 9px var(--mono);cursor:pointer;transition:background-color .16s ease,color .16s ease,border-color .16s ease}
+.atc-map-views button.active{border-color:color-mix(in srgb,var(--accent),var(--line) 55%);background:var(--accent-soft);color:var(--accent)}
+.atc-map-views button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.atc-map-airport-marker{display:grid;justify-items:center;gap:2px;width:max-content;pointer-events:none;filter:drop-shadow(0 2px 5px #0008)}
+.atc-map-airport-symbol{width:32px;height:36px;display:grid;place-items:center;color:var(--accent)}
+.atc-map-airport-symbol svg{width:28px;height:32px;overflow:visible;fill:color-mix(in srgb,var(--panel),transparent 18%);stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.atc-map-airport-label{max-width:180px;overflow:hidden;padding:3px 6px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);font:8px var(--mono);text-overflow:ellipsis;white-space:nowrap}
 .atc-traffic-panel{min-width:0;display:flex;flex-direction:column;gap:11px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
 .atc-traffic-heading{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .atc-traffic-heading>span:last-child{overflow:hidden;color:var(--muted);font:10px var(--mono);text-overflow:ellipsis;white-space:nowrap}
@@ -969,9 +977,9 @@ body.atc-game-active .airport-marker{display:none!important}
 .atc-clearances button{justify-content:center}
 .atc-clearances button:disabled{opacity:.45;cursor:not-allowed}
 .atc-clearance-message{min-height:30px;margin:0;color:var(--muted);font-size:9px;line-height:1.5}
-.atc-aircraft-marker{position:relative;width:32px;height:32px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent),transparent 35%);border-radius:50%;background:var(--panel);color:var(--accent);filter:drop-shadow(0 2px 5px #0006);cursor:pointer;transition:border-color .15s ease,background-color .15s ease}
-.atc-aircraft-marker.selected{border:2px solid var(--accent);background:var(--accent-soft)}
+.atc-aircraft-marker{position:relative;width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:0;background:transparent;color:var(--accent);filter:drop-shadow(0 2px 3px #0008);cursor:pointer}
 .atc-aircraft-marker svg{width:21px;height:21px;fill:currentColor;pointer-events:none}
+.atc-aircraft-marker.selected svg{filter:drop-shadow(0 0 4px var(--accent));transform:scale(1.2);transition:transform .15s ease,filter .15s ease}
 .atc-aircraft-callsign{position:absolute;top:35px;left:50%;padding:2px 5px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);font:8px var(--mono);white-space:nowrap;pointer-events:none;transform:translateX(-50%)}
 @media(max-width:760px){
   .atc-game-arena{grid-template-columns:1fr}
@@ -988,5 +996,5 @@ body.atc-game-active .airport-marker{display:none!important}
   .atc-traffic-list{max-height:150px}
 }
 @media(prefers-reduced-motion:reduce){
-  .atc-traffic-row,.atc-aircraft-marker{transition:none}
+  .atc-traffic-row,.atc-map-views button,.atc-aircraft-marker.selected svg{transition:none}
 }

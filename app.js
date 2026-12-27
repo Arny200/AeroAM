@@ -48,6 +48,7 @@
   const collisionWorldSpanMeters = 12_000;
   const atcWorldSize = 1000;
   const atcWorldSpanMeters = 30_000;
+  const atcMapZooms = { airport: 14, approach: 10.8, area: 8.8 };
   const collisionAchievementDefinitions = [
     { id: "first-flight", title: "First flight", detail: "Join your first aircraft collision game." },
     { id: "first-impact", title: "First impact", detail: "Score your first collision point." },
@@ -80,6 +81,8 @@
   let atcSelectedAirport = null;
   let atcSelectedAircraftId = "";
   let atcScoreboardSignature = "";
+  let atcMapView = "approach";
+  let atcAirportMarker;
   const collisionMarkers = new Map();
   const atcMarkers = new Map();
   const collisionHeldDirections = new Set();
@@ -2318,11 +2321,29 @@
   }
 
   function mountAtcMap(airport) {
-    mountGameMap(airport, $("atc-map-stage"), "atc-game-active", 9.5, () => Boolean(atcSession));
+    atcMapView = "approach";
+    updateAtcMapViewButtons();
+    mountGameMap(airport, $("atc-map-stage"), "atc-game-active", atcMapZooms[atcMapView], () => Boolean(atcSession));
   }
 
   function restoreAtcMap() {
     restoreGameMap("atc-game-active", removeAtcMarkers);
+  }
+
+  function updateAtcMapViewButtons() {
+    document.querySelectorAll("[data-atc-map-view]").forEach((button) => {
+      const selected = button.dataset.atcMapView === atcMapView;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
+  }
+
+  function setAtcMapView(view) {
+    if (!atcSession || !Object.prototype.hasOwnProperty.call(atcMapZooms, view)) return;
+    atcMapView = view;
+    updateAtcMapViewButtons();
+    const airport = atcSession.state.airport;
+    map?.easeTo({ center: [airport.lon, airport.lat], zoom: atcMapZooms[view], duration: 450 });
   }
 
   function collisionPlayerPositions(state) {
@@ -2787,8 +2808,20 @@
     renderAtcState(atcSession.state);
   }
 
+  function renderAtcAirportMarker(airport) {
+    if (!map || !atcSession || atcAirportMarker) return;
+    const element = el("div", "atc-map-airport-marker");
+    const symbol = el("span", "atc-map-airport-symbol");
+    symbol.innerHTML = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M11 3h10v26H11zM16 6v4m0 4v4m0 4v4"/></svg>';
+    element.append(symbol, el("span", "atc-map-airport-label", `${airport.icao} · ${airport.name}`));
+    element.setAttribute("aria-hidden", "true");
+    atcAirportMarker = new maplibregl.Marker({ element, anchor: "center" })
+      .setLngLat([airport.lon, airport.lat]).addTo(map);
+  }
+
   function renderAtcMarkers(state) {
     if (!map || !atcSession) return;
+    renderAtcAirportMarker(state.airport);
     const activeIds = new Set(state.traffic.map((aircraft) => aircraft.id));
     for (const [aircraftId, marker] of atcMarkers) {
       if (!activeIds.has(aircraftId)) {
@@ -2823,6 +2856,8 @@
   function removeAtcMarkers() {
     for (const marker of atcMarkers.values()) marker.remove();
     atcMarkers.clear();
+    atcAirportMarker?.remove();
+    atcAirportMarker = undefined;
   }
 
   function renderAtcState(state) {
@@ -4511,6 +4546,9 @@
     if (event.key === "Enter") $("atc-room-join").click();
   });
   $("atc-game-exit").addEventListener("click", () => exitAtcGame());
+  document.querySelectorAll("[data-atc-map-view]").forEach((button) => {
+    button.addEventListener("click", () => setAtcMapView(button.dataset.atcMapView));
+  });
   $("atc-land").addEventListener("click", () => issueAtcClearance("land"));
   $("atc-takeoff").addEventListener("click", () => issueAtcClearance("takeoff"));
   $("atc-go-around").addEventListener("click", () => issueAtcClearance("go-around"));
