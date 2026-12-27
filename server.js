@@ -55,6 +55,9 @@ let tokenRequest;
 let accountSchemaRequest;
 let incidentRequest;
 let analyticsSchemaRequest;
+const adminPasswordAttempts = new Map();
+const adminPasswordMaxFailures = 5;
+const adminPasswordWindowMs = 15 * 60 * 1000;
 
 app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
@@ -353,22 +356,52 @@ app.post("/api/analytics/page-view", async (request, response) => {
   }
 });
 
-async function getOwnerAdmin(request, requireAdminPassword = false) {
+async function getOwnerAdmin(request) {
   const ownerEmail = String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
   if (!ownerEmail || !accountPool) return null;
   const user = await getAccountSession(request);
-  if (!user || user.email.toLowerCase() !== ownerEmail) return null;
-  if (requireAdminPassword) {
-    const expected = Buffer.from(process.env.ADMIN_PASSWORD || "");
-    const provided = Buffer.from(request.get("x-admin-password") || "");
-    if (expected.length < 32 || expected.length !== provided.length || !timingSafeEqual(expected, provided)) return null;
+  return user && user.email.toLowerCase() === ownerEmail ? user : null;
+}
+
+function verifyAdminPassword(request, response) {
+  const token = getSessionToken(request);
+  const attemptKey = createHash("sha256").update(token).digest("hex");
+  const now = Date.now();
+  const previous = adminPasswordAttempts.get(attemptKey);
+  if (previous?.blockedUntil > now) {
+    const retryAfter = Math.ceil((previous.blockedUntil - now) / 1000);
+    response.setHeader("Retry-After", String(retryAfter));
+    return { valid: false, locked: true, retryAfter };
   }
-  return user;
+
+  const expected = Buffer.from(process.env.ADMIN_PASSWORD || "");
+  const provided = Buffer.from(request.get("x-admin-password") || "");
+  if (expected.length >= 32 && expected.length === provided.length && timingSafeEqual(expected, provided)) {
+    adminPasswordAttempts.delete(attemptKey);
+    return { valid: true, locked: false, retryAfter: 0 };
+  }
+
+  const failures = previous?.resetAt > now ? previous.failures + 1 : 1;
+  const blockedUntil = failures >= adminPasswordMaxFailures ? now + adminPasswordWindowMs : 0;
+  adminPasswordAttempts.set(attemptKey, { failures, resetAt: now + adminPasswordWindowMs, blockedUntil });
+  if (adminPasswordAttempts.size > 1000) {
+    for (const [key, attempt] of adminPasswordAttempts) {
+      if (attempt.resetAt <= now && attempt.blockedUntil <= now) adminPasswordAttempts.delete(key);
+    }
+    while (adminPasswordAttempts.size > 1000) {
+      adminPasswordAttempts.delete(adminPasswordAttempts.keys().next().value);
+    }
+  }
+  const retryAfter = blockedUntil ? Math.ceil((blockedUntil - now) / 1000) : 0;
+  if (retryAfter) response.setHeader("Retry-After", String(retryAfter));
+  return { valid: false, locked: Boolean(blockedUntil), retryAfter };
 }
 
 app.get("/api/admin/access", async (request, response) => {
   response.setHeader("Cache-Control", "no-store");
-  if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !accountPool) return response.json({ allowed: false });
+  if (!process.env.ADMIN_EMAIL || Buffer.byteLength(process.env.ADMIN_PASSWORD || "") < 32 || !accountPool) {
+    return response.json({ allowed: false });
+  }
   try {
     return response.json({ allowed: Boolean(await getOwnerAdmin(request)) });
   } catch (error) {
@@ -379,11 +412,30 @@ app.get("/api/admin/access", async (request, response) => {
 
 app.get("/api/admin/analytics", async (request, response) => {
   response.setHeader("Cache-Control", "no-store");
-  if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !accountPool) {
-    return apiError(response, 503, "admin_not_configured", "Set ADMIN_EMAIL, ADMIN_PASSWORD, and DATABASE_URL to enable owner analytics.");
+  if (!accountPool || !process.env.ADMIN_EMAIL) {
+    return apiError(response, 503, "admin_not_configured", "Set DATABASE_URL and ADMIN_EMAIL in the Render service environment.");
+  }
+  if (Buffer.byteLength(process.env.ADMIN_PASSWORD || "") < 32) {
+    return apiError(response, 503, "admin_password_not_configured", "Set ADMIN_PASSWORD to a secret at least 32 bytes long in the Render service environment.");
   }
   try {
-    if (!await getOwnerAdmin(request, true)) return apiError(response, 403, "admin_forbidden", "Owner admin access is required.");
+    const user = await getAccountSession(request);
+    if (!user) return apiError(response, 401, "admin_login_required", "Sign in to the AeroAM account configured as the owner.");
+    if (user.email.toLowerCase() !== process.env.ADMIN_EMAIL.trim().toLowerCase()) {
+      return apiError(response, 403, "owner_account_mismatch", "The signed-in account email does not match ADMIN_EMAIL in Render.");
+    }
+    const passwordCheck = verifyAdminPassword(request, response);
+    if (!passwordCheck.valid) {
+      return apiError(
+        response,
+        passwordCheck.locked ? 429 : 403,
+        passwordCheck.locked ? "admin_rate_limited" : "admin_password_invalid",
+        passwordCheck.locked
+          ? "Too many failed admin password attempts. Try again later."
+          : "The entered password does not match ADMIN_PASSWORD configured in Render.",
+        passwordCheck.retryAfter || undefined
+      );
+    }
     await ensureAnalyticsSchema();
     const [totals, periods, pages, recent, trend] = await Promise.all([
       accountPool.query(`

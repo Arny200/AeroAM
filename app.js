@@ -482,9 +482,14 @@
       });
       const data = await response.json();
       if (!response.ok) {
-        if (response.status === 403) adminPassword = "";
-        throw new Error(response.status === 403
-          ? "Admin password is incorrect or this account is not the configured owner."
+        if (response.status === 403 || response.status === 429) {
+          adminPassword = "";
+          $("owner-admin-password").value = "";
+          authForm.classList.remove("hidden");
+          content.classList.add("hidden");
+        }
+        throw new Error(response.status === 429
+          ? "Too many failed attempts. Wait before trying the admin password again."
           : data.error?.message || `Analytics returned HTTP ${response.status}`);
       }
       authForm.classList.add("hidden");
