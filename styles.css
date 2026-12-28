@@ -1066,3 +1066,7 @@ body.atc-game-active .airport-marker{display:none!important}
 .workspace-menu.menu-open{transform:none!important;animation:none!important;transition:opacity .2s ease,visibility 0s!important}
 .settings-drawer{transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s linear .34s!important}
 .settings-drawer.open{transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s!important}
+.setting-row input[type=checkbox]{transition:background-color .24s ease,border-color .24s ease!important}
+.setting-row input[type=checkbox]::after{transition:transform .24s cubic-bezier(.2,.8,.2,1),background-color .24s ease!important}
+.focus-flight-toggle input{transition:background-color .24s ease,border-color .24s ease!important}
+.focus-flight-toggle input::after{transition:transform .24s cubic-bezier(.2,.8,.2,1),background-color .24s ease!important}
