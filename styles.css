@@ -644,6 +644,7 @@ select:hover,select:focus-visible{border-color:var(--accent);outline:none}
 }
 
 html{scroll-behavior:smooth;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+html.wheel-scroll-active{scroll-behavior:auto!important}
 *{-webkit-overflow-scrolling:touch}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-track{background:transparent}

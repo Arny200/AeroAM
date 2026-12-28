@@ -4668,6 +4668,56 @@
     requestAnimationFrame(() => map?.resize());
   }
 
+  const wheelScrolls = new Map();
+  let activeRootWheelScrolls = 0;
+  document.addEventListener("wheel", (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.deltaY === 0) return;
+    const target = event.target instanceof Element ? event.target : event.target.parentElement;
+    if (!target || target.closest("input,textarea,select,[contenteditable=true],#map,.collision-map-stage,.atc-map-stage")) return;
+    const delta = event.deltaMode === WheelEvent.DOM_DELTA_LINE
+      ? event.deltaY * 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? event.deltaY * window.innerHeight : event.deltaY;
+    const root = document.scrollingElement;
+    let scroller = target;
+    while (scroller && scroller !== root) {
+      const style = window.getComputedStyle(scroller);
+      const position = scroller.scrollTop;
+      const max = scroller.scrollHeight - scroller.clientHeight;
+      if (max > 0 && (style.overflowY === "auto" || style.overflowY === "scroll" || style.overflowY === "overlay")
+        && (delta < 0 ? position > 0 : position < max)) break;
+      scroller = scroller.parentElement;
+    }
+    if (!scroller || scroller === root) scroller = root;
+    const isRoot = scroller === root;
+    const position = isRoot ? window.scrollY : scroller.scrollTop;
+    const max = isRoot ? root.scrollHeight - window.innerHeight : scroller.scrollHeight - scroller.clientHeight;
+    const state = wheelScrolls.get(scroller) || { frame: 0, target: position, start: position, startedAt: 0, isRoot };
+    const nextTarget = Math.max(0, Math.min(max, (state.frame ? state.target : position) + delta));
+    if (nextTarget === position && !state.frame) return;
+    event.preventDefault();
+    state.target = nextTarget;
+    state.start = position;
+    state.startedAt = performance.now();
+    if (!state.frame) {
+      if (isRoot && activeRootWheelScrolls++ === 0) document.documentElement.classList.add("wheel-scroll-active");
+      const animate = (now) => {
+        const progress = Math.min(1, (now - state.startedAt) / 360);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        const value = state.start + (state.target - state.start) * eased;
+        if (state.isRoot) window.scrollTo(0, value);
+        else scroller.scrollTop = value;
+        if (progress < 1) state.frame = requestAnimationFrame(animate);
+        else {
+          state.frame = 0;
+          wheelScrolls.delete(scroller);
+          if (state.isRoot && --activeRootWheelScrolls === 0) document.documentElement.classList.remove("wheel-scroll-active");
+        }
+      };
+      state.frame = requestAnimationFrame(animate);
+    }
+    wheelScrolls.set(scroller, state);
+  }, { passive: false });
+
   $("search-submit").addEventListener("click", () => { clearTimeout(searchTimer); searchLocation($("location-search").value); });
   $("location-search").addEventListener("keydown", (event) => { if (event.key === "Enter") { clearTimeout(searchTimer); searchLocation(event.currentTarget.value); } });
   $("location-search").addEventListener("input", () => {
