@@ -1060,3 +1060,5 @@ body.atc-game-active .airport-marker{display:none!important}
 @media(prefers-reduced-motion:reduce){
   .atc-traffic-row,.atc-map-views button,.atc-aircraft-marker.selected svg{transition:none}
 }
+.detail-panel{transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s linear .34s!important}
+.detail-panel.open{transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s!important}
