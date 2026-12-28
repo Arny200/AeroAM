@@ -1064,3 +1064,5 @@ body.atc-game-active .airport-marker{display:none!important}
 .detail-panel.open{transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s!important}
 .workspace-menu{transform:none!important;transition:opacity .2s ease,visibility 0s linear .2s!important}
 .workspace-menu.menu-open{transform:none!important;animation:none!important;transition:opacity .2s ease,visibility 0s!important}
+.settings-drawer{transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s linear .34s!important}
+.settings-drawer.open{transition:transform .34s cubic-bezier(.22,1,.36,1),opacity .26s ease,visibility 0s!important}
