@@ -1,7 +1,7 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
 
 :root{font-family:"DM Sans",sans-serif;color:#e8ebf0;background:#10141b;font-synthesis:none;text-rendering:optimizeLegibility;--bg:#10141b;--panel:#171c25;--panel-2:#1b212c;--line:#282f3a;--muted:#858d9a;--text:#e8ebf0;--accent:#8da8ff;--accent-dark:#6686f4;--blue:#8da8ff;--mono:"DM Mono",monospace}
-*{box-sizing:border-box}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;min-width:320px;background:var(--bg);color:var(--text);font-size:14px}
 button,input,select{font:inherit}
 button{color:inherit;cursor:pointer}
