@@ -4606,7 +4606,15 @@
     if (flightGameParty.session && pageId !== "games-page") exitFlightGameParty();
     closeAccount();
     document.body.classList.remove("fullscreen-map-mode");
+    const previousPage = document.querySelector(".page-view.active");
+    const nextPage = $(pageId);
     document.querySelectorAll(".page-view").forEach((page) => page.classList.toggle("active", page.id === pageId));
+    if (previousPage !== nextPage && typeof nextPage.animate === "function") {
+      nextPage.animate(
+        [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "translateY(0)" }],
+        { duration: 280, easing: "cubic-bezier(.22,1,.36,1)" }
+      );
+    }
     document.querySelectorAll(".workspace-menu [data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === pageId));
     const labels = {
       "map-page": ["THE WORLD ABOVE YOU", "Live map"],
